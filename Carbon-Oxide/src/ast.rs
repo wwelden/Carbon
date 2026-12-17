@@ -106,6 +106,7 @@ pub enum Expr {
     PtrIncrementExpr(Box<Expr>),                 // Pointer increment (ptr++)
     PtrDecrementExpr(Box<Expr>),                 // Pointer decrement (ptr--)
     MultipleReturnExpr(Vec<Expr>),               // Multiple return values: return a, b, c
+    AssignExpr(Box<Expr>, Box<Expr>),            // Assignment: x = v, obj.f = v, *p = v (evaluates to v)
 }
 
 #[derive(Debug, Clone, PartialEq)]

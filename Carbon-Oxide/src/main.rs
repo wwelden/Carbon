@@ -17,7 +17,31 @@ use crate::parser::Parser;
 use crate::value::Value;
 use crate::error::CarbonError;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Native stack for the interpreter thread. Each Carbon call nests several
+/// evaluator frames, so the default 8 MiB main stack limits recursion to a few
+/// dozen calls in debug builds. The memory is reserved, not committed: only
+/// the pages a program actually uses are touched.
+const INTERPRETER_STACK_SIZE: usize = 512 * 1024 * 1024;
+
+fn main() {
+    let interpreter = std::thread::Builder::new()
+        .name("carbon".to_string())
+        .stack_size(INTERPRETER_STACK_SIZE)
+        .spawn(|| run_cli().map_err(|e| e.to_string()))
+        .expect("failed to start the interpreter thread");
+
+    match interpreter.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(message)) => {
+            eprintln!("Error: {}", message);
+            std::process::exit(1);
+        }
+        // The thread panicked; the panic message has already been printed
+        Err(_) => std::process::exit(101),
+    }
+}
+
+fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Command::new("carbon")
         .version("0.1.0")
         .about("Carbon Programming Language Interpreter")

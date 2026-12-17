@@ -143,9 +143,10 @@ bin/oxide
 - **Basic Generics**: Generic type parameters (T, U, V) for functions
 - **Advanced Pointer System**: Comprehensive pointer support with safety features
   - **Pointer Operations**: Address-of (`&`) and dereference (`*`) operators
-  - **Pointer Assignment**: `*ptr = value` syntax for indirect assignment
-  - **Pointer Arithmetic**: `ptr + offset`, `ptr - offset` operations
-  - **Pointer Comparison**: `ptr1 == ptr2`, `ptr1 != ptr2` equality checks
+  - **Pointer Assignment**: `*ptr = value` writes through to the variable or field `ptr` points at
+  - **Pointer Comparison**: `ptr1 == ptr2` is true when both point at the same variable (identity, not value)
+  - **No Pointer Arithmetic**: a pointer refers to one variable or field, not a block of memory, so `ptr + 1` is a runtime error
+  - **Reference Semantics**: objects are shared, not copied (`let b = a; b.setX(1)` changes `a`); methods and setters update the object
   - **Null Pointers**: `nullptr` literal with safe error handling
   - **Type Safety**: Proper type checking and runtime error prevention
 
@@ -155,7 +156,6 @@ bin/oxide
 - Performance optimizations
 - Do while loops
 - Advanced generics with constraints
-- True pointer modification (reference semantics)
 - chars
 - strings are arrays of chars and don't need to be converted
 
@@ -506,13 +506,12 @@ if (isErr(result)) {
 let data = [1, 2, 3, 4, 5];
 let ptr = &data;
 
-// Pointer arithmetic
-let next_ptr = ptr + 1;
-let prev_ptr = ptr - 1;
-
-// Pointer comparison
+// Pointer comparison (identity)
 let same_ptr = &data;
-print(toString(ptr == same_ptr));  // true (same pointed value)
+print(toString(ptr == same_ptr));  // true (same variable)
+let copy = [1, 2, 3, 4, 5];
+print(toString(ptr == &copy));     // false (equal value, different variable)
+// ptr + 1 is an error: pointer arithmetic is not supported
 
 // Null pointer safety
 let nullPtr = nullptr;
@@ -522,10 +521,11 @@ print(toString(nullPtr == nullptr)); // true
 // Safe error handling
 // print(toString(*nullPtr));      // Error: Cannot dereference null pointer
 
-// Pointer assignment syntax (conceptual)
+// Pointer assignment writes through
 let value = 42;
 let valuePtr = &value;
-*valuePtr = 100;  // Syntax supported, but doesn't modify original
+*valuePtr = 100;
+print(value);     // 100
 ```
 
 ## Language Design

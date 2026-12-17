@@ -70,7 +70,7 @@ impl Parser {
                         self.advance();
                         let expr = self.expression()?;
                         self.consume_semicolon()?;
-                        Ok(Statement::ExprStmt(Expr::BOpExpr(BOp::EqOp, Box::new(Expr::VarExpr(name)), Box::new(expr))))
+                        Ok(Statement::ExprStmt(Expr::AssignExpr(Box::new(Expr::VarExpr(name)), Box::new(expr))))
                     }
                     Token::Comma => {
                         // Check for multiple assignment: a, b, c := function_call()
@@ -401,7 +401,18 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Result<Expr> {
-        self.ternary()
+        let expr = self.ternary()?;
+
+        // Assignment to a variable, a field or a dereferenced pointer.
+        // Right-associative: `a = b = 1` assigns 1 to both.
+        if matches!(expr, Expr::VarExpr(_) | Expr::FieldAccessExpr(..) | Expr::DerefExpr(_))
+            && self.match_token(&Token::Assign)
+        {
+            let value = self.expression()?;
+            return Ok(Expr::AssignExpr(Box::new(expr), Box::new(value)));
+        }
+
+        Ok(expr)
     }
 
     fn ternary(&mut self) -> Result<Expr> {

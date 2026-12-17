@@ -527,9 +527,9 @@ mod evaluator_tests {
         assert_eq!(result, Some(tuple_value));
 
         // Check that variables were assigned correctly
-        assert_eq!(context.env.get("a"), Some(&Value::Int(42)));
-        assert_eq!(context.env.get("b"), Some(&Value::String("world".to_string())));
-        assert_eq!(context.env.get("c"), Some(&Value::Bool(false)));
+        assert_eq!(context.env.get("a"), Some(Value::Int(42)));
+        assert_eq!(context.env.get("b"), Some(Value::String("world".to_string())));
+        assert_eq!(context.env.get("c"), Some(Value::Bool(false)));
     }
 
     #[test]
