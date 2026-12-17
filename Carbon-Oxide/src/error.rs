@@ -1,4 +1,5 @@
 use thiserror::Error;
+use crate::value::Value;
 
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum CarbonError {
@@ -54,6 +55,12 @@ pub enum CarbonError {
 
     #[error("IO error: {message}")]
     IoError { message: String },
+
+    /// Internal control-flow signal raised by `return` and caught at the
+    /// function or method boundary. It only surfaces to the user when
+    /// `return` is used outside a function.
+    #[error("'return' used outside of a function")]
+    ReturnSignal(Box<Value>),
 }
 
 impl CarbonError {

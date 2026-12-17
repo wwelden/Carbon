@@ -96,16 +96,10 @@ fn execute_source(source: &str, context: &mut Context) -> Result<(), CarbonError
 
     let mut evaluator = Evaluator::new();
 
+    // Running a file shows only what the program prints; the REPL is what
+    // echoes expression values.
     for statement in statements {
-        match evaluator.eval_statement(context, statement)? {
-            Some(Value::Print(output)) => {
-                println!("{}", output);
-            }
-            Some(value) if !matches!(value, Value::Null) => {
-                println!("{}", value.to_string());
-            }
-            _ => {}
-        }
+        evaluator.eval_statement(context, statement)?;
     }
 
     Ok(())

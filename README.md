@@ -131,7 +131,8 @@ Located in `Carbon-Oxide/`. The core language works; several features are broken
 incomplete. See [Carbon-Oxide/README.md](Carbon-Oxide/README.md#known-issues) for the full list.
 
 **Working:**
-- ✅ For-in and while-style `for` loops
+- ✅ For-in, while-style `for` and `while` loops; `if` blocks with statements, optional `else` and `else if`; `return` from anywhere in a function
+- ✅ Recursion, closures that capture variables, pointers that write through, objects shared by reference
 - ✅ Function declarations with typed parameters and return types (checked at runtime)
 - ✅ `const` bindings (reassignment, `+=`, `++` and `--` are runtime errors)
 - ✅ Pattern matching: literals, variables, arrays, tuples, guards, ranges
@@ -139,14 +140,12 @@ incomplete. See [Carbon-Oxide/README.md](Carbon-Oxide/README.md#known-issues) fo
 - ✅ Go-style errors with `err()` / `isErr()`, multiple return values
 
 **Known broken (as of this writing):**
-- ❌ Recursive named functions (`factorial` can't see itself)
-- ❌ `if` blocks as statements (`if c { return 1; }`) and the `while` keyword; use `for cond { }` and `if ... else` expressions
-- ❌ Class objects: fields stay `null`, setters don't persist, inheritance is incomplete
-- ❌ Collection methods that mutate (`push`, `add`, `put`) don't update the variable; `Stack.push` and `Map.get` hit the ArrayList methods
-- ❌ 9 of the 10 programs in `Carbon-Oxide/examples/` stop with a lexer or parser error
+- ❌ Constructor arguments: `new Point(3, 4)` leaves fields `null` (use the generated setters)
+- ❌ `Stack.push` and `Map.get` hit the ArrayList methods
+- ❌ 6 of the 10 programs in `Carbon-Oxide/examples/` use syntax the language doesn't have and stop with a parser error
 
 **Tests:** `cargo test` runs the unit tests and end-to-end tests in `Carbon-Oxide/tests/`.
-Coverage is partial, and 2 class-related tests in `test_automatic_methods.rs` currently fail.
+Coverage is partial; all tests currently pass.
 
 ## Implementation Comparison
 
@@ -156,8 +155,8 @@ Coverage is partial, and 2 class-related tests in `test_automatic_methods.rs` cu
 | **While-style for loops** | ⚠️ In progress | ✅ Working |
 | **Function return types** | ✅ Parsed (`=> type`) | ✅ Checked at runtime |
 | **Pattern matching** | ✅ Working | ✅ Working |
-| **Classes** | ✅ Working | ❌ Broken (see above) |
-| **Memory model** | Garbage collected | Rust ownership; values are copied, no shared references |
+| **Classes** | ✅ Working | ✅ Working (constructor arguments ignored) |
+| **Memory model** | Garbage collected | Reference-counted scopes; variables are shared cells, objects shared by reference |
 
 ### Carbon - Original Implementation
 

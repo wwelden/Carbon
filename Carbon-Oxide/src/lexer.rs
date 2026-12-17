@@ -364,9 +364,11 @@ impl Lexer {
             self.advance();
         }
 
-        // Look for decimal point
+        // Look for decimal point. A number right after a '.' is a tuple
+        // position (`t.0.1`), so it takes no fractional part.
+        let follows_dot = start > 0 && self.input[start - 1] == '.';
         let mut is_float = false;
-        if self.peek() == '.' && self.is_digit(self.peek_next()) {
+        if !follows_dot && self.peek() == '.' && self.is_digit(self.peek_next()) {
             is_float = true;
             self.advance(); // consume '.'
 

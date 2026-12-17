@@ -62,6 +62,23 @@ impl Parser {
             Token::For => self.for_statement(),
             Token::Do => self.do_while_statement(),
             Token::Return => self.return_statement(),
+            Token::While => {
+                // while condition { ... }
+                self.advance();
+                let condition = self.expression()?;
+                self.consume(&Token::LeftBrace)?;
+                let statements = self.statement_list()?;
+                self.consume(&Token::RightBrace)?;
+                Ok(Statement::WhileStmt(condition, statements))
+            }
+            Token::If => {
+                // A statement-level `if` ends at its closing brace, so a next
+                // line starting with `-`, `*`, `(` or `[` is a new statement.
+                self.advance();
+                let expr = self.if_expression()?;
+                self.consume_semicolon()?;
+                Ok(Statement::ExprStmt(expr))
+            }
             token if token_as_name(token).is_some() => {
                 let name = token_as_name(token).unwrap();
                 self.advance();
@@ -232,8 +249,30 @@ impl Parser {
         let params = self.parameter_list()?;
         self.consume(&Token::RightParen)?;
 
-        // Check for optional return type annotation (single or multiple)
-        // Correct syntax: fn name(type param) returnType or fn name(type param) (type1, type2, type3)
+        let return_type = self.optional_return_type()?;
+
+        self.consume(&Token::LeftBrace)?;
+        let mut statements = self.statement_list()?;
+
+        // A trailing expression statement is the function's value. Move it out
+        // of `statements` so it is evaluated once, not twice. A trailing
+        // `return` stays in `statements` and exits via the return signal.
+        let return_expr = match statements.last() {
+            Some(Statement::ExprStmt(_)) => match statements.pop() {
+                Some(Statement::ExprStmt(expr)) => expr,
+                _ => unreachable!(),
+            },
+            _ => Expr::NullExpr,
+        };
+
+        self.consume(&Token::RightBrace)?;
+
+        Ok(Statement::FnDeclStmt(name, params, return_type, statements, return_expr))
+    }
+
+    /// Optional return type annotation after a parameter list:
+    /// `fn name(type param) returnType` or `fn name(type param) (type1, type2)`.
+    fn optional_return_type(&mut self) -> Result<Option<Vec<Type>>> {
         let return_type = if self.match_token(&Token::LeftParen) {
             // Multiple return types: (int, string, bool)
             let mut types = Vec::new();
@@ -253,24 +292,7 @@ impl Parser {
         } else {
             None
         };
-
-        self.consume(&Token::LeftBrace)?;
-        let statements = self.statement_list()?;
-
-        // Extract return expression from last statement or default to null
-        let return_expr = if let Some(last_stmt) = statements.last() {
-            match last_stmt {
-                Statement::ReturnStmt(expr) => expr.clone(),
-                Statement::ExprStmt(expr) => expr.clone(),
-                _ => Expr::NullExpr,
-            }
-        } else {
-            Expr::NullExpr
-        };
-
-        self.consume(&Token::RightBrace)?;
-
-        Ok(Statement::FnDeclStmt(name, params, return_type, statements, return_expr))
+        Ok(return_type)
     }
 
     fn class_statement(&mut self) -> Result<Statement> {
@@ -395,29 +417,61 @@ impl Parser {
         let mut members = Vec::new();
 
         while !self.check(&Token::RightBrace) && !self.is_at_end() {
+            // Methods: `fn name(int a, int b) [returnType] { stmts }` or the
+            // older `name(a) { stmts }`. Fields: `name` with an optional `;`.
+            let is_fn_method = self.match_token(&Token::Fn);
             let name = self.consume_identifier()?;
 
-            if self.match_token(&Token::LeftParen) {
-                // Method declaration
-                let param = if self.check(&Token::RightParen) {
-                    "".to_string() // No parameter
-                } else {
-                    self.consume_identifier()?
-                };
+            if is_fn_method || self.check(&Token::LeftParen) {
+                self.consume(&Token::LeftParen)?;
+                let params = self.method_parameter_list()?;
                 self.consume(&Token::RightParen)?;
-                self.consume(&Token::LeftBrace)?;
-                self.consume(&Token::Return)?;
-                let expr = self.expression()?;
-                self.consume(&Token::RightBrace)?;
-                members.push(ClassMember::MethodDecl(name, param, expr));
+                if is_fn_method {
+                    // Return types are not checked at runtime.
+                    self.optional_return_type()?;
+                }
+                let body = self.block()?;
+                members.push(ClassMember::MethodDecl(name, params.join(","), body));
             } else {
-                // Field declaration
                 self.consume_semicolon()?;
                 members.push(ClassMember::FieldDecl(name));
             }
         }
 
         Ok(members)
+    }
+
+    /// Method parameters, each either typed (`int a`) or bare (`a`).
+    fn method_parameter_list(&mut self) -> Result<Vec<Var>> {
+        let mut params = Vec::new();
+
+        if !self.check(&Token::RightParen) {
+            loop {
+                let bare = matches!(self.peek(), Token::Identifier(_))
+                    && matches!(
+                        self.tokens.get(self.current + 1),
+                        Some(Token::Comma) | Some(Token::RightParen)
+                    );
+                if !bare {
+                    self.parse_type()?;
+                }
+                params.push(self.consume_identifier()?);
+
+                if !self.match_token(&Token::Comma) {
+                    break;
+                }
+            }
+        }
+
+        Ok(params)
+    }
+
+    /// `{ stmts }` as an expression whose value is its last expression statement.
+    fn block(&mut self) -> Result<Expr> {
+        self.consume(&Token::LeftBrace)?;
+        let statements = self.statement_list()?;
+        self.consume(&Token::RightBrace)?;
+        Ok(Expr::BlockExpr(statements))
     }
 
     fn expression(&mut self) -> Result<Expr> {
@@ -620,7 +674,20 @@ impl Parser {
                 // Keep the argument list as written, so f((1, 2)) passes one tuple
                 // and f(1, 2) passes two arguments.
                 expr = Expr::ApplyExpr(Box::new(expr), args);
+            } else if self.match_token(&Token::LeftBracket) {
+                // Postfix indexing: a[i]
+                let index = self.expression()?;
+                self.consume(&Token::RightBracket)?;
+                expr = Expr::IndexExpr(Box::new(expr), Box::new(index));
             } else if self.match_token(&Token::Dot) {
+                // Tuple access by position: t.0
+                if let Token::Int(position) = *self.peek() {
+                    self.advance();
+                    let position = usize::try_from(position)
+                        .map_err(|_| self.error("Tuple index must not be negative"))?;
+                    expr = Expr::TupleAccessExpr(Box::new(expr), position);
+                    continue;
+                }
                 let method_name = self.consume_identifier()?;
                 if method_name == "len" {
                     expr = Expr::ArrayLenExpr(Box::new(expr));
@@ -651,7 +718,8 @@ impl Parser {
                         // Zero-argument method call - use NullExpr as placeholder argument
                         expr = Expr::MethodCallExpr(Box::new(expr), method_name, Box::new(Expr::NullExpr));
                     } else {
-                        return Err(self.error("Traditional method calls only support single arguments"));
+                        // Multiple arguments are passed as a tuple, like function calls
+                        expr = Expr::MethodCallExpr(Box::new(expr), method_name, Box::new(Expr::TupleExpr(args)));
                     }
                 } else {
                     expr = Expr::FieldAccessExpr(Box::new(expr), method_name);
@@ -793,13 +861,17 @@ impl Parser {
 
     fn if_expression(&mut self) -> Result<Expr> {
         let condition = self.expression()?;
-        self.consume(&Token::LeftBrace)?;
-        let then_expr = self.expression()?;
-        self.consume(&Token::RightBrace)?;
-        self.consume(&Token::Else)?;
-        self.consume(&Token::LeftBrace)?;
-        let else_expr = self.expression()?;
-        self.consume(&Token::RightBrace)?;
+        let then_expr = self.block()?;
+        // `else` is optional (a missing branch yields null); `else if` chains.
+        let else_expr = if self.match_token(&Token::Else) {
+            if self.match_token(&Token::If) {
+                self.if_expression()?
+            } else {
+                self.block()?
+            }
+        } else {
+            Expr::NullExpr
+        };
 
         Ok(Expr::IfExpr(
             Box::new(condition),

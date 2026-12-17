@@ -192,17 +192,10 @@ print(compose(x => x * 2)(x => x + 1)(5));    // 12
 
 ## Known issues
 
-These are broken or missing as of this writing. Several are being fixed in separate
-changes.
+These are broken or missing as of this writing.
 
-- **`if` statements and `while`**: `if c { return 1; }` and `if c { print(x); }` don't
-  parse as statements, and the `while` keyword isn't accepted. Use `for cond { }` and
-  `if ... else` expressions.
-- **Return inside blocks**: `return` only ends a function when it is a top-level
-  statement of the body.
-- **Statement echo**: at the top level of a file, `x += 1;`, `x++;`, `a, b := f();` and
-  loops print their resulting value.
-- **Classes**: fields stay `null` after `new Point(3, 4)` (use the generated setters).
+- **Constructor arguments**: fields stay `null` after `new Point(3, 4)` (use the
+  generated setters).
 - **Collection methods**: `Stack.push` and `Map.get` are dispatched to the ArrayList
   methods and fail.
 - **Sets store strings**: `Set` keeps each element's string form, so `Set{1}` contains
@@ -213,10 +206,10 @@ changes.
 - **Generics**: `fn id(T x) T` doesn't parse.
 - **Patterns**: rest patterns (`[head, ...rest]`) aren't supported, and a guard after
   a tuple pattern (`(x, y) if x == y => ...`) doesn't parse.
-- **`forEach`** returns without calling its function. **`sort`** with one argument
-  returns a function instead of a sorted array.
-- **Examples**: only `examples/01_basics.cb` runs to completion. The others stop with
-  a lexer or parser error on syntax the parser doesn't accept yet.
+- **`sort`** with one argument returns a function instead of a sorted array.
+- **Examples**: `01`, `02`, `04` and `05` run to completion. The others stop on syntax
+  the language doesn't have: `Set[...]` (use `Set{...}`), a bare `tuple` type, `fn` as a
+  parameter type, and assignment to an index (`(*p)[0] = 99`).
 - **Reassignment types**: typed variables are checked only when declared.
 
 ## Directory Structure

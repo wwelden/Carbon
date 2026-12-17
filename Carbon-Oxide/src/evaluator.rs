@@ -290,7 +290,9 @@ impl Evaluator {
             }
             Statement::ReturnStmt(expr) => {
                 let value = self.eval_expr(context, expr)?;
-                Ok(Some(value))
+                // Unwinds through enclosing blocks and loops to the nearest
+                // function or method call (see `catch_return`).
+                Err(CarbonError::ReturnSignal(Box::new(value)))
             }
         }
     }
@@ -322,6 +324,96 @@ impl Evaluator {
         }
         context.env = outer_env;
         outcome
+    }
+
+    /// Run a `{ ... }` block in a new child scope. Its value is that of its
+    /// last statement if it is an expression statement, else null. Names the
+    /// block declares stay local to it; updates to outer variables persist
+    /// (they resolve to the outer cells through the scope chain).
+    fn exec_block(&mut self, context: &mut Context, statements: &[Statement]) -> Result<Value> {
+        let block_env = context.env.child();
+        let outer_env = std::mem::replace(&mut context.env, block_env);
+        let mut result = Ok(Value::Null);
+        for (i, stmt) in statements.iter().enumerate() {
+            match self.eval_statement(context, stmt.clone()) {
+                Ok(value) => {
+                    if i + 1 == statements.len() && matches!(stmt, Statement::ExprStmt(_)) {
+                        result = Ok(value.unwrap_or(Value::Null));
+                    }
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        context.env = outer_env;
+        result
+    }
+
+    /// Bind call arguments to parameter names: several arguments arrive as a
+    /// tuple, none as null.
+    fn bind_args(env: &Env, params: &[String], arg: Value) -> Result<()> {
+        match (params.len(), arg) {
+            (0, Value::Null) => Ok(()),
+            (1, arg) => {
+                env.insert(params[0].clone(), arg);
+                Ok(())
+            }
+            (n, Value::Tuple(args)) if n > 1 => {
+                if args.len() != n {
+                    return Err(CarbonError::arity_mismatch(n, args.len()));
+                }
+                for (name, value) in params.iter().zip(args) {
+                    env.insert(name.clone(), value);
+                }
+                Ok(())
+            }
+            (n, Value::Null) => Err(CarbonError::arity_mismatch(n, 0)),
+            (n, _) => Err(CarbonError::arity_mismatch(n, 1)),
+        }
+    }
+
+    /// `collection[index]` for arrays, array lists, tuples, strings and maps.
+    fn eval_index(&self, collection: Value, index: Value) -> Result<Value> {
+        fn position(index: &Value, length: usize) -> Result<usize> {
+            let i = match index {
+                Value::Int(i) => *i,
+                other => {
+                    return Err(CarbonError::type_error(&format!(
+                        "Index must be an int, got {}", other.type_name()
+                    )))
+                }
+            };
+            if i < 0 || i as usize >= length {
+                return Err(CarbonError::runtime_error(&format!(
+                    "Index {} out of bounds for length {}", i, length
+                )));
+            }
+            Ok(i as usize)
+        }
+        match collection {
+            Value::Array(items) | Value::ArrayList(items) | Value::Tuple(items) => {
+                let i = position(&index, items.len())?;
+                Ok(items[i].clone())
+            }
+            Value::String(s) => {
+                let chars: Vec<char> = s.chars().collect();
+                let i = position(&index, chars.len())?;
+                Ok(Value::String(chars[i].to_string()))
+            }
+            Value::Map(_) => Ok(collection.map_get(&index)?.unwrap_or(Value::Null)),
+            other => Err(CarbonError::type_error(&format!("Cannot index into {}", other.type_name()))),
+        }
+    }
+
+    /// Turn a `return` signal raised inside a function or method body into
+    /// that call's value.
+    fn catch_return(result: Result<Value>) -> Result<Value> {
+        match result {
+            Err(CarbonError::ReturnSignal(value)) => Ok(*value),
+            other => other,
+        }
     }
 
     /// Helper method to handle builtin implementation functions
@@ -514,6 +606,8 @@ impl Evaluator {
                 self.eval_binary_op(op, left_val, right_val)
             }
 
+            Expr::BlockExpr(statements) => self.exec_block(context, &statements),
+
             // Control flow
             Expr::IfExpr(condition, then_expr, else_expr) => {
                 self.eval_conditional(context, *condition, *then_expr, *else_expr)
@@ -550,7 +644,17 @@ impl Evaluator {
             }
 
             // Built-in functions
-            Expr::PrintExpr(expr) => self.eval_unary_op(context, *expr, |v| Ok(Value::Print(v.to_string()))),
+            Expr::PrintExpr(expr) => {
+                // Printing is a side effect that happens when `print` runs.
+                let value = self.eval_expr(context, *expr)?;
+                println!("{}", value.to_string());
+                Ok(Value::Null)
+            }
+            Expr::IndexExpr(collection_expr, index_expr) => {
+                let collection = self.eval_expr(context, *collection_expr)?;
+                let index = self.eval_expr(context, *index_expr)?;
+                self.eval_index(collection, index)
+            }
             Expr::ToStringExpr(expr) => self.eval_unary_op(context, *expr, |v| Ok(Value::String(v.to_string()))),
             Expr::TypeOfExpr(expr) => self.eval_unary_op(context, *expr, |v| Ok(Value::String(v.type_name().to_string()))),
 
@@ -661,7 +765,7 @@ impl Evaluator {
                     let arg = match evaluated_args.len() {
                         0 => Value::Null,
                         1 => evaluated_args.into_iter().next().unwrap(),
-                        _ => return Err(CarbonError::runtime_error("Traditional method calls only support single arguments")),
+                        _ => Value::Tuple(evaluated_args),
                     };
                     return self.call_method(context, obj, &method_name, arg);
                 }
@@ -870,14 +974,18 @@ impl Evaluator {
 
         let method_env = fields_scope.child();
         method_env.insert("this".to_string(), object);
-        if !param.is_empty() {
-            method_env.insert(param, arg);
-        }
+        // `param` holds the parameter names joined with ',' ("" for none).
+        let params: Vec<String> = if param.is_empty() {
+            Vec::new()
+        } else {
+            param.split(',').map(str::to_string).collect()
+        };
+        Self::bind_args(&method_env, &params, arg)?;
 
         let old_env = std::mem::replace(&mut context.env, method_env);
         let result = self.eval_expr(context, body);
         context.env = old_env;
-        result
+        Self::catch_return(result)
     }
 
     fn eval_binary_op(&self, op: BOp, left: Value, right: Value) -> Result<Value> {
@@ -1196,7 +1304,8 @@ impl Evaluator {
         // Parameters live in a child of the defining scope, so they shadow
         // outer constants of the same name
         let old_env = std::mem::replace(&mut context.env, func_env);
-        let result = self.run_function_body(context, statements, *return_expr);
+        let result = Self::catch_return(self.run_function_body(context, &statements, *return_expr));
+        // Restore the caller's state on every path, errors included.
         context.env = old_env;
 
         let value = result?;
@@ -1206,17 +1315,13 @@ impl Evaluator {
         Ok(value)
     }
 
-    fn run_function_body(&mut self, context: &mut Context, statements: Vec<Statement>, return_expr: Expr) -> Result<Value> {
+    /// Run `statements` then evaluate `tail` (the function's value). A
+    /// `return` anywhere inside raises a ReturnSignal; the caller catches it.
+    fn run_function_body(&mut self, context: &mut Context, statements: &[Statement], tail: Expr) -> Result<Value> {
         for stmt in statements {
-            if let Some(return_val) = self.eval_statement(context, stmt.clone())? {
-                // Check if this is a return statement
-                if matches!(stmt, Statement::ReturnStmt(_)) {
-                    return Ok(return_val);
-                }
-            }
+            self.eval_statement(context, stmt.clone())?;
         }
-        // Evaluate return expression if no explicit return was encountered
-        self.eval_expr(context, return_expr)
+        self.eval_expr(context, tail)
     }
 
     fn check_not_const(context: &Context, var: &str) -> Result<()> {
@@ -1249,7 +1354,7 @@ impl Evaluator {
                 let result = self.eval_expr(context, *body);
                 context.env = old_env;
 
-                result
+                Self::catch_return(result)
             }
             Value::BuiltinFunction(name) => {
                 // Handle built-in higher order functions
@@ -2176,6 +2281,7 @@ impl Evaluator {
 
                     match guard_result {
                         Ok(guard_value) => Ok(guard_value.is_truthy()),
+                        Err(signal @ CarbonError::ReturnSignal(_)) => Err(signal),
                         Err(_) => Ok(false), // Guard evaluation failed, pattern doesn't match
                     }
                 } else {
