@@ -95,6 +95,23 @@ fn captured_const_cannot_be_mutated_inside_function() {
 }
 
 #[test]
+fn const_inside_loop_body_is_fresh_each_iteration() {
+    // The bodies end with print so the loops don't echo a value at top level.
+    let r = run("let i = 0;\nfor i < 3 {\n  i++;\n  const y = i * 2;\n  print(y);\n}\nfor x in [5, 6] {\n  const d = x;\n  print(d);\n}\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["2", "4", "6", "5", "6"]);
+    assert_fails_with("for x in [1] {\n  const d = x;\n  d++;\n}\n", &["constant 'd'"]);
+}
+
+#[test]
+fn function_sees_consts_as_of_its_definition() {
+    // x was a plain variable when bump was defined, so bump may change its own copy.
+    let r = run("let x = 1;\nfn bump() int {\n  x = x + 1;\n  return x;\n}\nconst x = 5;\nprint(bump());\nprint(x);\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["2", "5"]);
+}
+
+#[test]
 fn let_variables_stay_mutable() {
     let r = run("let x = 1;\nx += 2;\nx++;\nprint(x);\n");
     assert!(r.ok, "{}", r.stderr);
@@ -277,4 +294,12 @@ fn parser_errors_report_real_line_and_column() {
 #[test]
 fn lexer_errors_report_real_line_and_column() {
     assert_fails_with("let a = 1;\nlet b = 2 @ 3;\n", &["'@'", "line 2, column 11"]);
+    assert_fails_with("let a = 1;\nlet s = \"open\nlet c = 3;\nlet d = 4;\n", &["Unterminated string", "line 2, column 9"]);
+}
+
+#[test]
+fn string_builtins_use_character_positions() {
+    let r = run("let s = \"héllo\";\nprint(substring(s)(0)(2));\nprint(substring(s)(0)(length(s)));\nprint(indexOf(s)(\"l\"));\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["hé", "héllo", "2"]);
 }

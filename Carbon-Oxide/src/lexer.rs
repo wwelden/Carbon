@@ -311,10 +311,10 @@ impl Lexer {
             '^' => Ok(Some(Token::BitXor)),
             '~' => Ok(Some(Token::BitNot)),
             // String literals
-            '"' => self.scan_string(),
+            '"' => self.scan_string(start_line, start_column),
 
             // Numbers
-            '0'..='9' => self.scan_number(),
+            '0'..='9' => self.scan_number(start_line, start_column),
 
             // Identifiers and keywords
             'a'..='z' | 'A'..='Z' => self.scan_identifier(),
@@ -323,7 +323,7 @@ impl Lexer {
         }
     }
 
-    fn scan_string(&mut self) -> Result<Option<Token>> {
+    fn scan_string(&mut self, start_line: usize, start_column: usize) -> Result<Option<Token>> {
         let mut value = String::new();
 
         while !self.is_at_end() && self.peek() != '"' {
@@ -347,7 +347,7 @@ impl Lexer {
         }
 
         if self.is_at_end() {
-            return Err(CarbonError::lexer_error("Unterminated string", self.line, self.column));
+            return Err(CarbonError::lexer_error("Unterminated string", start_line, start_column));
         }
 
         // Consume closing "
@@ -356,7 +356,7 @@ impl Lexer {
         Ok(Some(Token::String(value)))
     }
 
-    fn scan_number(&mut self) -> Result<Option<Token>> {
+    fn scan_number(&mut self, start_line: usize, start_column: usize) -> Result<Option<Token>> {
         let start = self.position - 1;
 
         // Consume digits
@@ -380,12 +380,12 @@ impl Lexer {
         if is_float {
             match text.parse::<f64>() {
                 Ok(value) => Ok(Some(Token::Real(value))),
-                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), self.line, self.column)),
+                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), start_line, start_column)),
             }
         } else {
             match text.parse::<i64>() {
                 Ok(value) => Ok(Some(Token::Int(value))),
-                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), self.line, self.column)),
+                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), start_line, start_column)),
             }
         }
     }

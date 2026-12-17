@@ -150,6 +150,7 @@ impl Evaluator {
                     return_type,
                     statements,
                     return_expr: Box::new(return_expr),
+                    consts: context.consts.clone(),
                 };
                 context.env.insert(name, func);
                 Ok(Some(Value::Null))
@@ -197,7 +198,10 @@ impl Evaluator {
                 match array_value {
                     Value::Array(values) => {
                         let mut last_value = Value::Null;
+                        let outer_consts = context.consts.clone();
                         for value in values {
+                            // A const declared in the body is fresh on every pass.
+                            context.consts = outer_consts.clone();
                             context.env.insert(var.clone(), value);
                             for stmt in &statements {
                                 if let Some(val) = self.eval_statement(context, stmt.clone())? {
@@ -213,6 +217,7 @@ impl Evaluator {
                                 }
                             }
                         }
+                        context.consts = outer_consts;
                         Ok(Some(last_value))
                     }
                     _ => Err(CarbonError::type_error(
@@ -222,7 +227,10 @@ impl Evaluator {
             }
             Statement::WhileStmt(condition, statements) => {
                 let mut last_value = Value::Null;
+                let outer_consts = context.consts.clone();
                 loop {
+                    // A const declared in the body is fresh on every pass.
+                    context.consts = outer_consts.clone();
                     let cond_val = self.eval_expr(context, condition.clone())?;
                     if !cond_val.is_truthy() {
                         break;
@@ -241,11 +249,15 @@ impl Evaluator {
                         }
                     }
                 }
+                context.consts = outer_consts;
                 Ok(Some(last_value))
             }
             Statement::DoWhileStmt(statements, condition) => {
                 let mut last_value = Value::Null;
+                let outer_consts = context.consts.clone();
                 loop {
+                    // A const declared in the body is fresh on every pass.
+                    context.consts = outer_consts.clone();
                     // Execute the body first (at least once)
                     for stmt in &statements {
                         if let Some(val) = self.eval_statement(context, stmt.clone())? {
@@ -266,6 +278,7 @@ impl Evaluator {
                         break;
                     }
                 }
+                context.consts = outer_consts;
                 Ok(Some(last_value))
             }
             Statement::CompoundAssignStmt(var, op, expr) => {
@@ -1123,9 +1136,9 @@ impl Evaluator {
     }
 
     fn call_typed_function(&mut self, context: &mut Context, func: Value, args: Vec<Value>) -> Result<Value> {
-        let (env, params, return_type, statements, return_expr) = match func {
-            Value::TypedFunction { env, params, return_type, statements, return_expr } =>
-                (env, params, return_type, statements, return_expr),
+        let (env, params, return_type, statements, return_expr, consts) = match func {
+            Value::TypedFunction { env, params, return_type, statements, return_expr, consts } =>
+                (env, params, return_type, statements, return_expr, consts),
             _ => return Err(CarbonError::type_error("Cannot apply non-function value")),
         };
         if params.len() != args.len() {
@@ -1143,10 +1156,10 @@ impl Evaluator {
             func_env.insert(param_name.clone(), arg);
         }
 
-        // Consts the function captured stay const inside it; parameters shadow them.
-        let func_consts: HashSet<Var> = context.consts.iter()
-            .filter(|name| func_env.contains_key(*name) && !params.iter().any(|(_, p)| p == *name))
-            .cloned()
+        // Names that were const where the function was defined stay const inside it;
+        // parameters shadow them.
+        let func_consts: HashSet<Var> = consts.into_iter()
+            .filter(|name| !params.iter().any(|(_, p)| p == name))
             .collect();
         let old_consts = std::mem::replace(&mut context.consts, func_consts);
         let old_env = std::mem::replace(&mut context.env, func_env);
@@ -3255,16 +3268,11 @@ impl Evaluator {
 
         match (string, start, end) {
             (Value::String(s), Value::Int(start_idx), Value::Int(end_idx)) => {
+                // Character positions, matching length() and .len
                 let start_idx = start_idx.max(0) as usize;
                 let end_idx = end_idx.max(0) as usize;
-                let len = s.len();
-
-                if start_idx >= len {
-                    Ok(Value::String("".to_string()))
-                } else {
-                    let end_idx = end_idx.min(len);
-                    Ok(Value::String(s[start_idx..end_idx].to_string()))
-                }
+                let taken = end_idx.saturating_sub(start_idx);
+                Ok(Value::String(s.chars().skip(start_idx).take(taken).collect()))
             }
             _ => Err(CarbonError::type_error("substring requires a string and integer indices")),
         }
@@ -3280,8 +3288,9 @@ impl Evaluator {
 
         match (string, substring) {
             (Value::String(s), Value::String(sub)) => {
+                // Character position, matching length() and substring
                 match s.find(&sub) {
-                    Some(idx) => Ok(Value::Int(idx as i64)),
+                    Some(byte_idx) => Ok(Value::Int(s[..byte_idx].chars().count() as i64)),
                     None => Ok(Value::Int(-1)),
                 }
             }
