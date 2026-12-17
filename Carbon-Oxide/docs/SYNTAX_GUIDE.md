@@ -237,5 +237,5 @@ Block comments (`/* ... */`) are not supported.
 2. No index syntax (`arr[i]`) and no tuple field access (`t.0`); destructure with `match`
    or `a, b := t`
 3. No block-bodied lambdas (`x => { ... }`) and no block comments
-4. No rest patterns (`[head, ...rest]`) and no generic parameters (`fn id(T x) T`)
-5. Non-ASCII characters in source text are rejected by the lexer
+4. No rest patterns (`[head, ...rest]`), no guards after tuple patterns, and no generic
+   parameters (`fn id(T x) T`)

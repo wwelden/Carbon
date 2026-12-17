@@ -210,11 +210,8 @@ changes.
 - **Pointers**: `*p = v` doesn't change the original variable, and `*(p + 1)` returns
   the whole value rather than an element.
 - **Generics**: `fn id(T x) T` doesn't parse.
-- **Patterns**: rest patterns (`[head, ...rest]`) aren't supported.
-- **Capitalized names**: identifiers that start with an uppercase letter are lexed as
-  class names, so `const MAX = 10;` or `let Total = 1;` is a parse error.
-- **Non-ASCII source**: the lexer rejects source text with non-ASCII characters
-  (`"héllo"`).
+- **Patterns**: rest patterns (`[head, ...rest]`) aren't supported, and a guard after
+  a tuple pattern (`(x, y) if x == y => ...`) doesn't parse.
 - **`forEach`** returns without calling its function. **`sort`** with one argument
   returns a function instead of a sorted array.
 - **Examples**: only `examples/01_basics.cb` runs to completion. The others stop with

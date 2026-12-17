@@ -212,7 +212,8 @@ currently copies the whole collection, so real costs are higher.
 
 ## Common Patterns
 
-These show the intended use. They depend on mutating methods, so they don't work yet:
+These show the intended use. They depend on mutating methods (and the cache example on
+`if` statements), so they don't work yet:
 the task queue loop below never ends because `dequeue()` doesn't shrink `tasks`.
 
 ### Task Queue Processing

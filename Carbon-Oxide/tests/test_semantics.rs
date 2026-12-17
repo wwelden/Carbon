@@ -208,8 +208,7 @@ fn multi_arg_builtins_still_work() {
 
 // ---------- strings ----------
 
-// The lexer can't read non-ASCII source text yet, so these build the string
-// through the library API instead of a .cb program.
+// Library-level check of the same rule, for `.len` and `length` directly.
 #[test]
 fn string_len_counts_characters() {
     use carbon_interpreter::{ast::Expr, evaluator::{Context, Evaluator}, value::Value};

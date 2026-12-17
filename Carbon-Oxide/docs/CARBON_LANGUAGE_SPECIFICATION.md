@@ -56,17 +56,19 @@ PI, E, PHI, AVOGADRO
 ```
 
 ### Identifiers
-- Start with a lowercase letter
+- Start with a letter or underscore
 - Followed by letters, digits, or underscores
 - Case-sensitive
-- Names that start with an uppercase letter are class names and can't be used as
-  variables (`let Foo = 1;` and `const MAX = 1;` are parse errors). `_` alone is the
-  wildcard pattern.
+- `_` alone is the wildcard pattern
+- A capitalized name is a class name after `class` and `new`, and a variable
+  everywhere else. The built-in constants (`PI`, `E`, `PHI`, `AVOGADRO`) are
+  ordinary variables, so a program can shadow them.
 
 ```carbon
 let validName = 42;
-let snake_case = true;
+let _underscore = true;
 let camelCase = "string";
+const MAX_SIZE = 100;
 ```
 
 ### Operators
@@ -255,14 +257,14 @@ Assigning to a name that was never declared is an error (`Variable 'y' is not de
 ### Constant Declaration
 
 ```carbon
-const tau = 6.28318;     // Mathematical constant
-const version = "1.0";   // String constant
-const maxSize = 100;     // Numeric constant
+const TAU = 6.28318;     // Mathematical constant
+const VERSION = "1.0";   // String constant
+const MAX_SIZE = 100;    // Numeric constant
 ```
 
 A constant can't be reassigned, compound-assigned, incremented, decremented,
 redeclared, or used as a `for` loop or `a, b :=` target. Any of these is a runtime
-error: `cannot assign to constant 'maxSize'`. A function parameter with the same name
+error: `cannot assign to constant 'MAX_SIZE'`. A function parameter with the same name
 shadows the constant inside that function.
 
 ### Typed Declarations

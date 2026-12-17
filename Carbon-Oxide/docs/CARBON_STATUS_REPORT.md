@@ -11,7 +11,7 @@ interpreter. Many other features parse but are broken; see "Known Broken" below 
 
 **Language**: Rust
 **Parser**: Hand-written recursive descent parser
-**Lexer**: Hand-written tokenizer (ASCII source only)
+**Lexer**: Hand-written tokenizer; tokens carry line/column for error messages
 **Evaluator**: Tree-walking interpreter with environment-based scoping
 **Build System**: Cargo (Rust's package manager)
 
