@@ -1,5 +1,7 @@
-HAPPY = ~/.cabal/bin/happy
-ALEX = ~/.cabal/bin/alex
+# Lexer.hs and Parser.hs are generated (not committed): Alex and Happy are
+# required. Use them from PATH, falling back to cabal's install dir.
+HAPPY ?= $(or $(shell command -v happy 2>/dev/null),$(HOME)/.cabal/bin/happy)
+ALEX ?= $(or $(shell command -v alex 2>/dev/null),$(HOME)/.cabal/bin/alex)
 GHC = ghc
 
 all: carbon
