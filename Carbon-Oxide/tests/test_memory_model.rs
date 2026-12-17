@@ -5,18 +5,23 @@
 //! Each test runs a program through the `carbon` binary and checks what the
 //! user sees on stdout/stderr.
 
-use assert_cmd::Command;
-use std::io::Write;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Runs `source` through the carbon binary and returns (success, stdout, stderr).
 fn run(source: &str) -> (bool, String, String) {
-    let mut file = tempfile::Builder::new().suffix(".cb").tempfile().unwrap();
-    file.write_all(source.as_bytes()).unwrap();
-    let output = Command::cargo_bin("carbon")
-        .unwrap()
-        .arg(file.path())
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "carbon_memory_model_{}_{}.cb",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&path, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_carbon"))
+        .arg(&path)
         .output()
         .unwrap();
+    let _ = std::fs::remove_file(&path);
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
