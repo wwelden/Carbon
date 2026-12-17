@@ -24,20 +24,25 @@ use crate::error::CarbonError;
 const INTERPRETER_STACK_SIZE: usize = 512 * 1024 * 1024;
 
 fn main() {
-    let interpreter = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("carbon".to_string())
         .stack_size(INTERPRETER_STACK_SIZE)
-        .spawn(|| run_cli().map_err(|e| e.to_string()))
-        .expect("failed to start the interpreter thread");
+        .spawn(|| run_cli().map_err(|e| e.to_string()));
 
-    match interpreter.join() {
-        Ok(Ok(())) => {}
-        Ok(Err(message)) => {
-            eprintln!("Error: {}", message);
-            std::process::exit(1);
-        }
-        // The thread panicked; the panic message has already been printed
-        Err(_) => std::process::exit(101),
+    let outcome = match spawned {
+        Ok(interpreter) => match interpreter.join() {
+            Ok(outcome) => outcome,
+            // The thread panicked; the panic message has already been printed
+            Err(_) => std::process::exit(101),
+        },
+        // The address space for a large stack isn't available (e.g. `ulimit -v`):
+        // run on the main thread with the default stack instead
+        Err(_) => run_cli().map_err(|e| e.to_string()),
+    };
+
+    if let Err(message) = outcome {
+        eprintln!("Error: {}", message);
+        std::process::exit(1);
     }
 }
 

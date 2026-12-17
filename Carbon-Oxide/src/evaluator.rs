@@ -188,20 +188,26 @@ impl Evaluator {
                     Value::Array(values) => {
                         let mut last_value = Value::Null;
                         for value in values {
-                            context.env.insert(var.clone(), value);
+                            // Each iteration gets its own scope, so a closure made
+                            // in the body keeps that iteration's value of `var`
+                            let iteration_env = context.env.child();
+                            iteration_env.insert(var.clone(), value);
+                            let outer_env = std::mem::replace(&mut context.env, iteration_env);
+                            let mut body_result = Ok(());
                             for stmt in &statements {
-                                if let Some(val) = self.eval_statement(context, stmt.clone())? {
+                                match self.eval_statement(context, stmt.clone()) {
                                     // Handle Print values immediately
-                                    match &val {
-                                        Value::Print(output) => {
-                                            println!("{}", output);
-                                        }
-                                        _ => {
-                                            last_value = val;
-                                        }
+                                    Ok(Some(Value::Print(output))) => println!("{}", output),
+                                    Ok(Some(val)) => last_value = val,
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        body_result = Err(e);
+                                        break;
                                     }
                                 }
                             }
+                            context.env = outer_env;
+                            body_result?;
                         }
                         Ok(Some(last_value))
                     }
@@ -626,10 +632,15 @@ impl Evaluator {
                     None
                 };
                 let mut obj = match &place {
-                    Some(slot) => slot.borrow().clone(),
+                    Some(_) => Value::Null, // read below, after the arguments
                     None => self.eval_expr(context, *obj_expr)?,
                 };
                 let evaluated_args = self.eval_expr_collection(context, args)?;
+                // Read the receiver only now, so changes the arguments made to it
+                // (`l.push(l.pop())`) are not overwritten by a stale copy
+                if let Some(slot) = &place {
+                    obj = slot.borrow().clone();
+                }
 
                 // A class's own method may share a name with a built-in one (e.g. `add`)
                 if let Value::Object { .. } = obj {
@@ -793,8 +804,12 @@ impl Evaluator {
                     Value::Array(values) => {
                         let mut last_value = Value::Null;
                         for value in values {
-                            context.env.insert(var.clone(), value);
-                            last_value = self.eval_expr(context, *body_expr.clone())?;
+                            let iteration_env = context.env.child();
+                            iteration_env.insert(var.clone(), value);
+                            let outer_env = std::mem::replace(&mut context.env, iteration_env);
+                            let result = self.eval_expr(context, *body_expr.clone());
+                            context.env = outer_env;
+                            last_value = result?;
                         }
                         Ok(last_value)
                     }
@@ -825,7 +840,9 @@ impl Evaluator {
             _ => return Err(CarbonError::type_error("Method call requires an object")),
         };
 
-        let fields_scope = context.env.child();
+        // Parent on the global scope, not the caller's: a method must not see
+        // (or overwrite) the locals or fields of whoever called it
+        let fields_scope = context.env.root().child();
         if let Value::Object { fields, .. } = &object {
             for (name, slot) in fields.iter() {
                 fields_scope.bind_slot(name.clone(), slot.clone());
@@ -1157,7 +1174,14 @@ impl Evaluator {
 
                 // Execute statements
                 for stmt in statements {
-                    if let Some(return_val) = self.eval_statement(context, stmt.clone())? {
+                    let outcome = match self.eval_statement(context, stmt.clone()) {
+                        Ok(outcome) => outcome,
+                        Err(e) => {
+                            context.env = old_env;
+                            return Err(e);
+                        }
+                    };
+                    if let Some(return_val) = outcome {
                         // Check if this is a return statement
                         if matches!(stmt, Statement::ReturnStmt(_)) {
                             context.env = old_env;
@@ -3743,7 +3767,7 @@ impl Evaluator {
     fn eval_dereference(&self, value: Value) -> Result<Value> {
         match value {
             Value::Pointer(ptr) => Ok(ptr.get()),
-            Value::NullPointer => Err(CarbonError::runtime_error("Cannot dereference null pointer")),
+            Value::NullPointer | Value::Null => Err(CarbonError::runtime_error("Cannot dereference null pointer")),
             _ => Err(CarbonError::type_error("Dereference operator (*) can only be applied to pointers")),
         }
     }
@@ -3754,7 +3778,7 @@ impl Evaluator {
                 ptr.set(new_value.clone());
                 Ok(new_value)
             }
-            Value::NullPointer => Err(CarbonError::runtime_error("Cannot assign to null pointer")),
+            Value::NullPointer | Value::Null => Err(CarbonError::runtime_error("Cannot dereference null pointer")),
             _ => Err(CarbonError::type_error("Assignment target must be a pointer")),
         }
     }

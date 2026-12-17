@@ -331,3 +331,80 @@ fn nested_higher_order_builtins_do_not_clobber_each_other() {
     );
     assert_eq!(out, vec!["[3, 5, 7]"]);
 }
+
+// ---------- review round 1 ----------
+
+#[test]
+fn closures_made_in_a_loop_capture_that_iteration() {
+    let out = run_ok(
+        "let fs = ArrayList[];
+         for i in [1, 2, 3] { fs.push(x => x + i); }
+         print(fs.get(0)(100));
+         print(fs.get(2)(100));",
+    );
+    assert_eq!(out, vec!["101", "103"]);
+}
+
+#[test]
+fn mutation_inside_data_structure_method_arguments_is_kept() {
+    let out = run_ok(
+        "let l = ArrayList[1, 2, 3];
+         let r = l.push(l.pop());
+         print(l);",
+    );
+    assert_eq!(out, vec!["[1, 2, 3]"]);
+}
+
+#[test]
+fn method_cannot_see_the_calling_objects_fields() {
+    let (ok, _, stderr) = run(
+        "class A { tally  bump(o) { return o.touch() } }
+         class B { z  touch() { return tally = 99 } }
+         let a = new A();
+         let b = new B();
+         let r1 = a.setTally(1);
+         let r2 = a.bump(b);",
+    );
+    assert!(!ok);
+    assert!(stderr.contains("'tally' is not defined"), "stderr: {}", stderr);
+}
+
+#[test]
+fn dereference_expression_statement_keeps_the_star() {
+    assert_eq!(run_ok("let x = 5; let p = &x; *p + 1;"), vec!["6"]);
+}
+
+#[test]
+fn null_dereference_reads_and_writes_report_the_same_error() {
+    let (ok, _, read_err) = run("let x = null; print(*x);");
+    assert!(!ok);
+    assert!(read_err.contains("Cannot dereference null pointer"), "stderr: {}", read_err);
+    let (ok, _, write_err) = run("let x = null; *x = 1;");
+    assert!(!ok);
+    assert!(write_err.contains("Cannot dereference null pointer") || write_err.contains("Cannot assign to null"),
+        "stderr: {}", write_err);
+}
+
+#[test]
+fn failed_function_call_restores_the_callers_scope() {
+    // What a REPL user sees: after a call fails, the function's locals are gone.
+    use carbon_interpreter::{Context, Evaluator, Lexer, Parser};
+    let mut context = Context::new();
+    let mut evaluator = Evaluator::new();
+    let mut eval = |src: &str, context: &mut Context| {
+        let tokens = Lexer::new(src).tokenize().unwrap();
+        let statements = Parser::new(tokens).parse().unwrap();
+        let mut last = Ok(None);
+        for stmt in statements {
+            last = evaluator.eval_statement(context, stmt);
+            if last.is_err() {
+                break;
+            }
+        }
+        last
+    };
+    eval("fn f() { let inner = 1; let bad = nope; return inner; }", &mut context).unwrap();
+    assert!(eval("f();", &mut context).is_err());
+    let after = eval("inner;", &mut context);
+    assert!(after.is_err(), "function local leaked into caller scope: {:?}", after);
+}

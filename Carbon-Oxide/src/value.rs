@@ -148,6 +148,10 @@ struct Scope {
 /// Cloning an `Env` is O(1) and yields a handle to the same scope, so closures
 /// capture variables (not snapshots), and a function declared in a scope can
 /// see its own name, which makes recursion work.
+///
+/// Known limitation: scopes are reference counted, not garbage collected. A
+/// closure stored in the scope it captures (e.g. a lambda bound with `let`
+/// inside a function) forms a cycle, and that call's scope is never freed.
 #[derive(Clone)]
 pub struct Env(Rc<RefCell<Scope>>);
 
@@ -162,8 +166,22 @@ impl Env {
         Env(Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: Some(self.clone()) })))
     }
 
-    /// Declares `name` in this scope with a fresh cell, shadowing any outer
-    /// (or earlier same-scope) binding of the same name.
+    /// The outermost (global) scope of this chain.
+    pub fn root(&self) -> Self {
+        let mut scope = self.clone();
+        loop {
+            let parent = scope.0.borrow().parent.clone();
+            match parent {
+                Some(parent) => scope = parent,
+                None => return scope,
+            }
+        }
+    }
+
+    /// Declares `name` in this scope with a fresh cell. An outer binding of
+    /// the same name is shadowed; an earlier binding in this same scope is
+    /// replaced (pointers to its old cell keep that cell, and closures, which
+    /// resolve names when called, see the new one).
     pub fn insert(&self, name: Var, value: Value) {
         self.0.borrow_mut().vars.insert(name, new_slot(value));
     }

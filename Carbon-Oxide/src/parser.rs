@@ -113,6 +113,7 @@ impl Parser {
             }
             Token::Multiply => {
                 // Check for pointer assignment: *ptr = value
+                let start = self.current;
                 self.advance(); // consume '*'
                 let ptr_expr = self.unary()?;
                 if self.match_token(&Token::Assign) {
@@ -121,7 +122,7 @@ impl Parser {
                     Ok(Statement::PointerAssignStmt(ptr_expr, value_expr))
                 } else {
                     // It's a dereference expression, backtrack
-                    self.current -= 1;
+                    self.current = start;
                     let expr = self.expression()?;
                     self.consume_semicolon()?;
                     Ok(Statement::ExprStmt(expr))
