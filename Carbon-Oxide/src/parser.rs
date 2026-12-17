@@ -43,6 +43,15 @@ impl Parser {
             Token::For => self.for_statement(),
             Token::Do => self.do_while_statement(),
             Token::Return => self.return_statement(),
+            Token::While => {
+                // while condition { ... }
+                self.advance();
+                let condition = self.expression()?;
+                self.consume(&Token::LeftBrace)?;
+                let statements = self.statement_list()?;
+                self.consume(&Token::RightBrace)?;
+                Ok(Statement::WhileStmt(condition, statements))
+            }
             Token::If => {
                 // A statement-level `if` ends at its closing brace, so a next
                 // line starting with `-`, `*`, `(` or `[` is a new statement.
@@ -640,7 +649,20 @@ impl Parser {
                     // Multiple arguments - create a tuple
                     expr = Expr::ApplyExpr(Box::new(expr), Box::new(Expr::TupleExpr(args)));
                 }
+            } else if self.match_token(&Token::LeftBracket) {
+                // Postfix indexing: a[i]
+                let index = self.expression()?;
+                self.consume(&Token::RightBracket)?;
+                expr = Expr::IndexExpr(Box::new(expr), Box::new(index));
             } else if self.match_token(&Token::Dot) {
+                // Tuple access by position: t.0
+                if let Token::Int(position) = *self.peek() {
+                    self.advance();
+                    let position = usize::try_from(position)
+                        .map_err(|_| self.error("Tuple index must not be negative"))?;
+                    expr = Expr::TupleAccessExpr(Box::new(expr), position);
+                    continue;
+                }
                 let method_name = self.consume_identifier()?;
                 if method_name == "len" {
                     expr = Expr::ArrayLenExpr(Box::new(expr));

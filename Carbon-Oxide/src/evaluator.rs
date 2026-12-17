@@ -311,9 +311,8 @@ impl Evaluator {
         }
     }
 
-    /// Run a `{ ... }` block. A `print` result from any statement but the
-    /// last is shown immediately (as loops already do); the block's value is
-    /// that of its last statement if it is an expression statement, else null.
+    /// Run a `{ ... }` block. Its value is that of its last statement if it
+    /// is an expression statement, else null.
     ///
     /// Names the block declares (`let x = ...`, `fn f`, ...) are local to it:
     /// afterwards they get back their previous binding. Updates to outer
@@ -343,13 +342,8 @@ impl Evaluator {
         let mut last_value = Value::Null;
         for (i, stmt) in statements.iter().enumerate() {
             let value = self.eval_statement(context, stmt.clone())?.unwrap_or(Value::Null);
-            let is_last = i + 1 == statements.len();
-            if is_last {
-                if matches!(stmt, Statement::ExprStmt(_)) {
-                    last_value = value;
-                }
-            } else if let Value::Print(output) = value {
-                println!("{}", output);
+            if i + 1 == statements.len() && matches!(stmt, Statement::ExprStmt(_)) {
+                last_value = value;
             }
         }
         Ok(last_value)
@@ -369,15 +363,38 @@ impl Evaluator {
         }
     }
 
-    /// Run `statements` then `tail` in the current environment, emitting every
-    /// `print` among `statements` (the tail's value is returned to the caller).
+    /// Run `statements` then evaluate `tail` (the function's value).
     fn exec_function_body(&mut self, context: &mut Context, statements: &[Statement], tail: Expr) -> Result<Value> {
         for stmt in statements {
-            if let Some(Value::Print(output)) = self.eval_statement(context, stmt.clone())? {
-                println!("{}", output);
-            }
+            self.eval_statement(context, stmt.clone())?;
         }
         self.eval_expr(context, tail)
+    }
+
+    /// `collection[index]` for arrays, array lists, tuples, strings and maps.
+    fn eval_index(&self, collection: Value, index: Value) -> Result<Value> {
+        fn position(index: &Value, length: usize) -> Result<usize> {
+            let i = index.to_int()?;
+            if i < 0 || i as usize >= length {
+                return Err(CarbonError::runtime_error(&format!(
+                    "Index {} out of bounds for length {}", i, length
+                )));
+            }
+            Ok(i as usize)
+        }
+        match collection {
+            Value::Array(items) | Value::ArrayList(items) | Value::Tuple(items) => {
+                let i = position(&index, items.len())?;
+                Ok(items[i].clone())
+            }
+            Value::String(s) => {
+                let chars: Vec<char> = s.chars().collect();
+                let i = position(&index, chars.len())?;
+                Ok(Value::String(chars[i].to_string()))
+            }
+            Value::Map(_) => Ok(collection.map_get(&index)?.unwrap_or(Value::Null)),
+            other => Err(CarbonError::type_error(&format!("Cannot index into {}", other.type_name()))),
+        }
     }
 
     /// Turn a `return` signal raised inside a function or method body into
@@ -667,7 +684,17 @@ impl Evaluator {
             }
 
             // Built-in functions
-            Expr::PrintExpr(expr) => self.eval_unary_op(context, *expr, |v| Ok(Value::Print(v.to_string()))),
+            Expr::PrintExpr(expr) => {
+                // Printing is a side effect that happens when `print` runs.
+                let value = self.eval_expr(context, *expr)?;
+                println!("{}", value.to_string());
+                Ok(Value::Null)
+            }
+            Expr::IndexExpr(collection_expr, index_expr) => {
+                let collection = self.eval_expr(context, *collection_expr)?;
+                let index = self.eval_expr(context, *index_expr)?;
+                self.eval_index(collection, index)
+            }
             Expr::ToStringExpr(expr) => self.eval_unary_op(context, *expr, |v| Ok(Value::String(v.to_string()))),
             Expr::TypeOfExpr(expr) => self.eval_unary_op(context, *expr, |v| Ok(Value::String(v.type_name().to_string()))),
 

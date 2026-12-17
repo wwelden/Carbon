@@ -482,7 +482,7 @@ if a > 1 { print("small") }
 (a);
 print("done");
 "#,
-        "-1\nsmall\n5\ndone\n",
+        "small\ndone\n",
     );
 }
 
@@ -497,4 +497,107 @@ print(p.zero(5));
 "#);
     assert!(!ok, "calling a zero-param method with an argument should fail");
     assert!(stderr.to_lowercase().contains("argument"), "stderr: {}", stderr);
+}
+
+// --- while loops -------------------------------------------------------------
+
+#[test]
+fn while_loop_runs_until_condition_is_false() {
+    assert_output(
+        r#"
+let i = 0;
+while i < 3 {
+    print(i);
+    i++;
+}
+print("end");
+"#,
+        "0\n1\n2\nend\n",
+    );
+}
+
+#[test]
+fn return_inside_while_keyword_loop() {
+    assert_output(
+        r#"
+fn firstMultipleOf(int k) {
+    let n = 1;
+    while true {
+        if n % k == 0 { return n; }
+        n++;
+    }
+}
+print(firstMultipleOf(7));
+"#,
+        "7\n",
+    );
+}
+
+// --- postfix indexing and tuple access ---------------------------------------
+
+#[test]
+fn index_binds_in_let_and_call_arguments() {
+    assert_output(
+        r#"
+let a = [10, 20, 30];
+let x = a[1];
+print(x);
+print(toString(a[0]) + "," + toString(a[2]));
+print(a[0] + a[1] * 2);
+let grid = [[1, 2], [3, 4]];
+print(grid[1][0]);
+print("hey"[1]);
+"#,
+        "20\n10,30\n50\n3\ne\n",
+    );
+}
+
+#[test]
+fn index_out_of_bounds_is_an_error() {
+    let (ok, _stdout, stderr) = run("let a = [1, 2];\nprint(a[5]);\n");
+    assert!(!ok);
+    assert!(stderr.to_lowercase().contains("out of bounds"), "stderr: {}", stderr);
+}
+
+#[test]
+fn tuple_access_by_position() {
+    assert_output(
+        r#"
+let p = (5, 15, "x");
+print(toString(p.0) + " " + toString(p.1) + " " + p.2);
+"#,
+        "5 15 x\n",
+    );
+}
+
+// --- print is a side effect; files don't echo statement values ---------------
+
+#[test]
+fn print_happens_when_called_not_when_returned() {
+    assert_output(
+        r#"
+fn f(int n) {
+    if n > 0 { print("pos") }
+}
+let r = f(1);
+print("after");
+print(r == null);
+"#,
+        "pos\nafter\ntrue\n",
+    );
+}
+
+#[test]
+fn file_execution_does_not_echo_statement_values() {
+    assert_output(
+        r#"
+let x = 5;
+x++;
+x += 4;
+x;
+10;
+print(x);
+"#,
+        "10\n",
+    );
 }
