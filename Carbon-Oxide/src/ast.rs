@@ -24,6 +24,7 @@ pub enum Statement {
     PointerAssignStmt(Expr, Expr),  // *ptr = value
     MultipleAssignStmt(Vec<Var>, Expr),  // a, b, c := function_call()
     ReturnStmt(Expr),
+    AssignStmt(Var, Expr),  // x = value (variable must already exist)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,7 +74,7 @@ pub enum Expr {
     ArrayExpr(Vec<Expr>),
     FuncExpr(Var, Box<Expr>),
     FunctionExpr(Var, Box<Expr>),
-    ApplyExpr(Box<Expr>, Box<Expr>),
+    ApplyExpr(Box<Expr>, Vec<Expr>),  // f(a, b, c): callee and its argument list
     WhileExpr(Box<Expr>, Box<Expr>),
     NewExpr(ClassName, Vec<Expr>),
     MethodCallExpr(Box<Expr>, MethodName, Box<Expr>),

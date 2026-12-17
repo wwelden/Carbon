@@ -30,6 +30,8 @@ pub enum Value {
         return_type: Option<Vec<Type>>,  // Support multiple return types
         statements: Vec<Statement>,
         return_expr: Box<Expr>,
+        /// Names that were `const` where the function was defined.
+        consts: HashSet<Var>,
     },
     Object {
         class_name: ClassName,

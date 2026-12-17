@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
-use crate::ast::{Statement, Expr, BOp, CompoundOp, ClassName, ClassMember, MatchCase, Pattern};
+use crate::ast::{Statement, Expr, BOp, CompoundOp, ClassName, ClassMember, MatchCase, Pattern, Type, Var};
 use crate::value::{Value, Environment, ClassDef, LinkedListNode};
 use crate::error::{CarbonError, Result};
 
 pub struct Context {
     pub env: Environment,
     pub classes: HashMap<ClassName, ClassDef>,
+    /// Names bound with `const` in the current scope; they can't be reassigned,
+    /// compound-assigned, incremented or redeclared.
+    pub consts: HashSet<Var>,
 }
 
 impl Context {
@@ -15,6 +18,7 @@ impl Context {
         let mut context = Self {
             env: HashMap::new(),
             classes: HashMap::new(),
+            consts: HashSet::new(),
         };
 
         // Initialize with built-in higher order functions
@@ -104,38 +108,50 @@ impl Evaluator {
                 let value = self.eval_expr(context, expr)?;
                 Ok(Some(value))
             }
-            Statement::LetStmt(var, expr) => {
+            Statement::LetStmt(var, expr) | Statement::VarStmt(var, expr) => {
+                Self::check_not_const(context, &var)?;
                 let value = self.eval_expr(context, expr)?;
                 context.env.insert(var, value);
                 Ok(Some(Value::Null))
             }
             Statement::ConstStmt(var, expr) => {
+                Self::check_not_const(context, &var)?;
                 let value = self.eval_expr(context, expr)?;
+                context.env.insert(var.clone(), value);
+                context.consts.insert(var);
+                Ok(Some(Value::Null))
+            }
+            Statement::TypedVarStmt(ty, var, expr) | Statement::TypedLetStmt(ty, var, expr) => {
+                Self::check_not_const(context, &var)?;
+                let value = self.eval_expr(context, expr)?;
+                // An error value (from err(...)) may stand in for any type; check it with isErr.
+                if !value.is_error() && !value_matches_type(&value, &ty) {
+                    return Err(CarbonError::type_error(&format!(
+                        "variable '{}' is declared as {} but was given {}",
+                        var, ty, describe_value_type(&value)
+                    )));
+                }
                 context.env.insert(var, value);
                 Ok(Some(Value::Null))
             }
-            Statement::VarStmt(var, expr) => {
-                let value = self.eval_expr(context, expr)?;
-                context.env.insert(var, value);
-                Ok(Some(Value::Null))
-            }
-            Statement::TypedVarStmt(_, var, expr) => {
-                let value = self.eval_expr(context, expr)?;
-                context.env.insert(var, value);
-                Ok(Some(Value::Null))
-            }
-            Statement::TypedLetStmt(_, var, expr) => {
+            Statement::AssignStmt(var, expr) => {
+                if !context.env.contains_key(&var) {
+                    return Err(CarbonError::undefined_variable(&var));
+                }
+                Self::check_not_const(context, &var)?;
                 let value = self.eval_expr(context, expr)?;
                 context.env.insert(var, value);
                 Ok(Some(Value::Null))
             }
             Statement::FnDeclStmt(name, params, return_type, statements, return_expr) => {
+                Self::check_not_const(context, &name)?;
                 let func = Value::TypedFunction {
                     env: context.env.clone(),
                     params,
                     return_type,
                     statements,
                     return_expr: Box::new(return_expr),
+                    consts: context.consts.clone(),
                 };
                 context.env.insert(name, func);
                 Ok(Some(Value::Null))
@@ -178,11 +194,15 @@ impl Evaluator {
                 Ok(Some(Value::Null))
             }
             Statement::ForInStmt(var, array_expr, statements) => {
+                Self::check_not_const(context, &var)?;
                 let array_value = self.eval_expr(context, array_expr)?;
                 match array_value {
                     Value::Array(values) => {
                         let mut last_value = Value::Null;
+                        let outer_consts = context.consts.clone();
                         for value in values {
+                            // A const declared in the body is fresh on every pass.
+                            context.consts = outer_consts.clone();
                             context.env.insert(var.clone(), value);
                             for stmt in &statements {
                                 if let Some(val) = self.eval_statement(context, stmt.clone())? {
@@ -198,6 +218,7 @@ impl Evaluator {
                                 }
                             }
                         }
+                        context.consts = outer_consts;
                         Ok(Some(last_value))
                     }
                     _ => Err(CarbonError::type_error(
@@ -207,7 +228,10 @@ impl Evaluator {
             }
             Statement::WhileStmt(condition, statements) => {
                 let mut last_value = Value::Null;
+                let outer_consts = context.consts.clone();
                 loop {
+                    // A const declared in the body is fresh on every pass.
+                    context.consts = outer_consts.clone();
                     let cond_val = self.eval_expr(context, condition.clone())?;
                     if !cond_val.is_truthy() {
                         break;
@@ -226,11 +250,15 @@ impl Evaluator {
                         }
                     }
                 }
+                context.consts = outer_consts;
                 Ok(Some(last_value))
             }
             Statement::DoWhileStmt(statements, condition) => {
                 let mut last_value = Value::Null;
+                let outer_consts = context.consts.clone();
                 loop {
+                    // A const declared in the body is fresh on every pass.
+                    context.consts = outer_consts.clone();
                     // Execute the body first (at least once)
                     for stmt in &statements {
                         if let Some(val) = self.eval_statement(context, stmt.clone())? {
@@ -251,12 +279,14 @@ impl Evaluator {
                         break;
                     }
                 }
+                context.consts = outer_consts;
                 Ok(Some(last_value))
             }
             Statement::CompoundAssignStmt(var, op, expr) => {
                 let current = context.env.get(&var)
                     .ok_or_else(|| CarbonError::undefined_variable(&var))?
                     .clone();
+                Self::check_not_const(context, &var)?;
                 let right = self.eval_expr(context, expr)?;
                 let result = self.eval_compound_assignment(op, current, right)?;
                 context.env.insert(var, result.clone());
@@ -266,6 +296,7 @@ impl Evaluator {
                 let current = context.env.get(&var)
                     .ok_or_else(|| CarbonError::undefined_variable(&var))?
                     .clone();
+                Self::check_not_const(context, &var)?;
                 let result = self.eval_increment(current)?;
                 context.env.insert(var, result.clone());
                 Ok(Some(result))
@@ -274,6 +305,7 @@ impl Evaluator {
                 let current = context.env.get(&var)
                     .ok_or_else(|| CarbonError::undefined_variable(&var))?
                     .clone();
+                Self::check_not_const(context, &var)?;
                 let result = self.eval_decrement(current)?;
                 context.env.insert(var, result.clone());
                 Ok(Some(result))
@@ -293,6 +325,9 @@ impl Evaluator {
                                 "Cannot assign {} values to {} variables",
                                 values.len(), vars.len()
                             )));
+                        }
+                        for var in &vars {
+                            Self::check_not_const(context, var)?;
                         }
                         for (var, val) in vars.iter().zip(values.iter()) {
                             context.env.insert(var.clone(), val.clone());
@@ -517,7 +552,7 @@ impl Evaluator {
                 match value {
                     Value::Array(ref arr) => Ok(Value::Int(arr.len() as i64)),
                     Value::ArrayList(ref list) => Ok(Value::Int(list.len() as i64)),
-                    Value::String(ref s) => Ok(Value::Int(s.len() as i64)),
+                    Value::String(ref s) => Ok(Value::Int(s.chars().count() as i64)),
                     _ => Err(CarbonError::type_error("'.len' can only be used on arrays, arraylists, and strings")),
                 }
             }
@@ -528,10 +563,10 @@ impl Evaluator {
                 param,
                 body,
             }),
-            Expr::ApplyExpr(func_expr, arg_expr) => {
+            Expr::ApplyExpr(func_expr, arg_exprs) => {
                 let func = self.eval_expr(context, *func_expr)?;
-                let arg = self.eval_expr(context, *arg_expr)?;
-                self.apply_function(context, func, arg)
+                let args = self.eval_expr_collection(context, arg_exprs)?;
+                self.call_function(context, func, args)
             }
 
             // Built-in functions
@@ -785,6 +820,7 @@ impl Evaluator {
 
             // Loop expressions
             Expr::ForInExpr(var, array_expr, body_expr) => {
+                Self::check_not_const(context, &var)?;
                 let array_value = self.eval_expr(context, *array_expr)?;
                 match array_value {
                     Value::Array(values) => {
@@ -1081,59 +1117,106 @@ impl Evaluator {
         }
     }
 
+    /// Calls `func` with an argument list, as written at a call site `f(a, b)`.
+    /// Typed functions bind the arguments to their parameters (checking count
+    /// and declared types); lambdas and builtins are curried, so they take the
+    /// arguments one at a time.
+    pub fn call_function(&mut self, context: &mut Context, func: Value, args: Vec<Value>) -> Result<Value> {
+        match func {
+            Value::TypedFunction { .. } => self.call_typed_function(context, func, args),
+            other => {
+                if args.is_empty() {
+                    return self.apply_function(context, other, Value::Null);
+                }
+                let mut result = other;
+                for arg in args {
+                    result = self.apply_function(context, result, arg)?;
+                }
+                Ok(result)
+            }
+        }
+    }
+
+    fn call_typed_function(&mut self, context: &mut Context, func: Value, args: Vec<Value>) -> Result<Value> {
+        let (env, params, return_type, statements, return_expr, consts) = match func {
+            Value::TypedFunction { env, params, return_type, statements, return_expr, consts } =>
+                (env, params, return_type, statements, return_expr, consts),
+            _ => return Err(CarbonError::type_error("Cannot apply non-function value")),
+        };
+        if params.len() != args.len() {
+            return Err(CarbonError::arity_mismatch(params.len(), args.len()));
+        }
+
+        let mut func_env = env;
+        for ((param_type, param_name), arg) in params.iter().zip(args) {
+            if !value_matches_type(&arg, param_type) {
+                return Err(CarbonError::type_error(&format!(
+                    "parameter '{}' expects {} but got {}",
+                    param_name, param_type, describe_value_type(&arg)
+                )));
+            }
+            func_env.insert(param_name.clone(), arg);
+        }
+
+        // Names that were const where the function was defined stay const inside it;
+        // parameters shadow them.
+        let func_consts: HashSet<Var> = consts.into_iter()
+            .filter(|name| !params.iter().any(|(_, p)| p == name))
+            .collect();
+        let old_consts = std::mem::replace(&mut context.consts, func_consts);
+        let old_env = std::mem::replace(&mut context.env, func_env);
+        let result = self.run_function_body(context, statements, *return_expr);
+        context.env = old_env;
+        context.consts = old_consts;
+
+        let value = result?;
+        if let Some(types) = &return_type {
+            check_return_type(&value, types)?;
+        }
+        Ok(value)
+    }
+
+    fn run_function_body(&mut self, context: &mut Context, statements: Vec<Statement>, return_expr: Expr) -> Result<Value> {
+        for stmt in statements {
+            if let Some(return_val) = self.eval_statement(context, stmt.clone())? {
+                // Check if this is a return statement
+                if matches!(stmt, Statement::ReturnStmt(_)) {
+                    return Ok(return_val);
+                }
+            }
+        }
+        // Evaluate return expression if no explicit return was encountered
+        self.eval_expr(context, return_expr)
+    }
+
+    fn check_not_const(context: &Context, var: &str) -> Result<()> {
+        if context.consts.contains(var) {
+            return Err(CarbonError::runtime_error(&format!(
+                "cannot assign to constant '{}'", var
+            )));
+        }
+        Ok(())
+    }
+
+    /// Applies `func` to a single value. Builtins such as map and fold use this
+    /// to call user functions; a tuple value is spread over a typed function's
+    /// parameters when it takes more than one, so `map` can pass pairs.
     pub fn apply_function(&mut self, context: &mut Context, func: Value, arg: Value) -> Result<Value> {
         match func {
+            Value::TypedFunction { ref params, .. } => {
+                let args = match arg {
+                    Value::Null if params.is_empty() => vec![],
+                    Value::Tuple(values) if params.len() != 1 => values,
+                    single => vec![single],
+                };
+                self.call_typed_function(context, func, args)
+            }
             Value::Function { env, param, body } => {
                 let mut func_env = env;
                 func_env.insert(param, arg);
 
                 let old_env = std::mem::replace(&mut context.env, func_env);
                 let result = self.eval_expr(context, *body);
-                context.env = old_env;
-
-                result
-            }
-            Value::TypedFunction { env, params, statements, return_expr, .. } => {
-                let mut func_env = env;
-
-                // Handle multiple parameters
-                match arg {
-                    Value::Tuple(args) => {
-                        // Multiple arguments passed as a tuple
-                        if params.len() != args.len() {
-                            return Err(CarbonError::arity_mismatch(params.len(), args.len()));
-                        }
-                        for (i, (_, param_name)) in params.iter().enumerate() {
-                            func_env.insert(param_name.clone(), args[i].clone());
-                        }
-                    }
-                    Value::Null if params.is_empty() => {
-                        // No parameters expected and none provided
-                    }
-                    single_arg => {
-                        // Single argument
-                        if params.len() != 1 {
-                            return Err(CarbonError::arity_mismatch(params.len(), 1));
-                        }
-                        func_env.insert(params[0].1.clone(), single_arg);
-                    }
-                }
-
-                let old_env = std::mem::replace(&mut context.env, func_env);
-
-                // Execute statements
-                for stmt in statements {
-                    if let Some(return_val) = self.eval_statement(context, stmt.clone())? {
-                        // Check if this is a return statement
-                        if matches!(stmt, Statement::ReturnStmt(_)) {
-                            context.env = old_env;
-                            return Ok(return_val);
-                        }
-                    }
-                }
-
-                // Evaluate return expression if no explicit return was encountered
-                let result = self.eval_expr(context, *return_expr);
                 context.env = old_env;
 
                 result
@@ -1975,7 +2058,7 @@ impl Evaluator {
                 })
             },
             "length" => match arg {
-                Value::String(s) => Ok(Value::Int(s.len() as i64)),
+                Value::String(s) => Ok(Value::Int(s.chars().count() as i64)),
                 Value::Array(arr) => Ok(Value::Int(arr.len() as i64)),
                 Value::ArrayList(list) => Ok(Value::Int(list.len() as i64)),
                 _ => Err(CarbonError::type_error("length requires a string or array"))
@@ -3187,16 +3270,11 @@ impl Evaluator {
 
         match (string, start, end) {
             (Value::String(s), Value::Int(start_idx), Value::Int(end_idx)) => {
+                // Character positions, matching length() and .len
                 let start_idx = start_idx.max(0) as usize;
                 let end_idx = end_idx.max(0) as usize;
-                let len = s.len();
-
-                if start_idx >= len {
-                    Ok(Value::String("".to_string()))
-                } else {
-                    let end_idx = end_idx.min(len);
-                    Ok(Value::String(s[start_idx..end_idx].to_string()))
-                }
+                let taken = end_idx.saturating_sub(start_idx);
+                Ok(Value::String(s.chars().skip(start_idx).take(taken).collect()))
             }
             _ => Err(CarbonError::type_error("substring requires a string and integer indices")),
         }
@@ -3212,8 +3290,9 @@ impl Evaluator {
 
         match (string, substring) {
             (Value::String(s), Value::String(sub)) => {
+                // Character position, matching length() and substring
                 match s.find(&sub) {
-                    Some(idx) => Ok(Value::Int(idx as i64)),
+                    Some(byte_idx) => Ok(Value::Int(s[..byte_idx].chars().count() as i64)),
                     None => Ok(Value::Int(-1)),
                 }
             }
@@ -3742,4 +3821,79 @@ fn capitalize_first_letter(s: &str) -> String {
         None => String::new(),
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
     }
+}
+
+/// Whether `value` fits the declared type `ty`. Collection element types are
+/// checked where the elements are stored as values; Set elements and Map keys
+/// are stored as strings, so only Map values are checked.
+fn value_matches_type(value: &Value, ty: &Type) -> bool {
+    fn all<'a>(mut items: impl Iterator<Item = &'a Value>, inner: &Type) -> bool {
+        items.all(|v| value_matches_type(v, inner))
+    }
+    match (ty, value) {
+        (Type::GenericType(_), _) => true,
+        (Type::IntType, Value::Int(_)) => true,
+        (Type::BoolType, Value::Bool(_)) => true,
+        (Type::StringType, Value::String(_)) => true,
+        (Type::ArrayType(inner), Value::Array(items)) => all(items.iter(), inner),
+        (Type::ArrayListType(inner), Value::ArrayList(items)) => all(items.iter(), inner),
+        (Type::StackType(inner), Value::Stack(items)) => all(items.iter(), inner),
+        (Type::QueueType(inner), Value::Queue(items)) => all(items.iter(), inner),
+        (Type::TupleType(types), Value::Tuple(items)) => {
+            types.len() == items.len() && types.iter().zip(items).all(|(t, v)| value_matches_type(v, t))
+        }
+        (Type::SetType(_), Value::Set(_)) => true,
+        (Type::MapType(_, val_ty), Value::Map(map)) => all(map.values(), val_ty),
+        (Type::LinkedListType(inner), Value::LinkedList(head)) => {
+            let mut node = head.as_deref();
+            while let Some(n) = node {
+                if !value_matches_type(&n.value, inner) {
+                    return false;
+                }
+                node = n.next.as_deref();
+            }
+            true
+        }
+        (Type::PointerType(_), Value::Pointer(_) | Value::NullPointer) => true,
+        _ => false,
+    }
+}
+
+/// A value's type written the way Carbon type annotations spell it, for errors.
+fn describe_value_type(value: &Value) -> String {
+    match value {
+        Value::Int(_) => "int".to_string(),
+        Value::Real(_) => "float".to_string(),
+        Value::Bool(_) => "bool".to_string(),
+        Value::String(_) => "string".to_string(),
+        Value::Tuple(items) => format!(
+            "({})",
+            items.iter().map(describe_value_type).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Print(_) => "the result of print (no value)".to_string(),
+        other => other.type_name().to_string(),
+    }
+}
+
+fn check_return_type(value: &Value, types: &[Type]) -> Result<()> {
+    // Go-style error handling: a function may return err(...) whatever its declared type.
+    if value.is_error() {
+        return Ok(());
+    }
+    let ok = match types {
+        [] => true,
+        [single] => value_matches_type(value, single),
+        many => value_matches_type(value, &Type::TupleType(many.to_vec())),
+    };
+    if ok {
+        return Ok(());
+    }
+    let declared = match types {
+        [single] => single.to_string(),
+        many => Type::TupleType(many.to_vec()).to_string(),
+    };
+    Err(CarbonError::type_error(&format!(
+        "function declared to return {} but returned {}",
+        declared, describe_value_type(value)
+    )))
 }
