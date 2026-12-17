@@ -137,6 +137,13 @@ fn multiple_return_types_are_checked() {
 }
 
 #[test]
+fn error_values_pass_return_and_declaration_types() {
+    let r = run("fn safe_div(int a, int b) int { return b == 0 ? err(\"div by zero\") : a / b; }\nint r = safe_div(1, 0);\nprint(isErr(r));\nprint(safe_div(6, 3));\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["true", "2"]);
+}
+
+#[test]
 fn collection_param_types_are_checked() {
     let ok = run("fn total(ArrayList<int> xs) int { return xs.size(); }\nprint(total(ArrayList[1, 2]));\n");
     assert!(ok.ok, "{}", ok.stderr);

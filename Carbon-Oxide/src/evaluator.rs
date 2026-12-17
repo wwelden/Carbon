@@ -124,7 +124,8 @@ impl Evaluator {
             Statement::TypedVarStmt(ty, var, expr) | Statement::TypedLetStmt(ty, var, expr) => {
                 Self::check_not_const(context, &var)?;
                 let value = self.eval_expr(context, expr)?;
-                if !value_matches_type(&value, &ty) {
+                // An error value (from err(...)) may stand in for any type; check it with isErr.
+                if !value.is_error() && !value_matches_type(&value, &ty) {
                     return Err(CarbonError::type_error(&format!(
                         "variable '{}' is declared as {} but was given {}",
                         var, ty, describe_value_type(&value)
@@ -3864,6 +3865,10 @@ fn describe_value_type(value: &Value) -> String {
 }
 
 fn check_return_type(value: &Value, types: &[Type]) -> Result<()> {
+    // Go-style error handling: a function may return err(...) whatever its declared type.
+    if value.is_error() {
+        return Ok(());
+    }
     let ok = match types {
         [] => true,
         [single] => value_matches_type(value, single),
