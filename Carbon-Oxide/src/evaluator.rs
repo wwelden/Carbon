@@ -1,24 +1,23 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
-use crate::ast::{Statement, Expr, BOp, CompoundOp, ClassName, ClassMember, MatchCase, Pattern, Type, Var};
-use crate::value::{Value, Environment, ClassDef, LinkedListNode};
+use std::rc::Rc;
+use crate::ast::{Statement, Expr, BOp, CompoundOp, ClassName, ClassMember, MatchCase, Pattern, Type};
+use crate::value::{Value, Environment, Env, ClassDef, LinkedListNode, ObjectFields, Ref, Slot};
 use crate::error::{CarbonError, Result};
 
 pub struct Context {
-    pub env: Environment,
+    /// The current scope. Function calls, method calls and match arms run in a
+    /// child scope and restore this afterwards.
+    pub env: Env,
     pub classes: HashMap<ClassName, ClassDef>,
-    /// Names bound with `const` in the current scope; they can't be reassigned,
-    /// compound-assigned, incremented or redeclared.
-    pub consts: HashSet<Var>,
 }
 
 impl Context {
     pub fn new() -> Self {
         let mut context = Self {
-            env: HashMap::new(),
+            env: Env::new(),
             classes: HashMap::new(),
-            consts: HashSet::new(),
         };
 
         // Initialize with built-in higher order functions
@@ -105,8 +104,10 @@ impl Evaluator {
     pub fn eval_statement(&mut self, context: &mut Context, stmt: Statement) -> Result<Option<Value>> {
         match stmt {
             Statement::ExprStmt(expr) => {
+                // An assignment statement, like `let`, produces no value to echo
+                let is_assignment = matches!(expr, Expr::AssignExpr(..));
                 let value = self.eval_expr(context, expr)?;
-                Ok(Some(value))
+                Ok(Some(if is_assignment { Value::Null } else { value }))
             }
             Statement::LetStmt(var, expr) | Statement::VarStmt(var, expr) => {
                 Self::check_not_const(context, &var)?;
@@ -117,8 +118,7 @@ impl Evaluator {
             Statement::ConstStmt(var, expr) => {
                 Self::check_not_const(context, &var)?;
                 let value = self.eval_expr(context, expr)?;
-                context.env.insert(var.clone(), value);
-                context.consts.insert(var);
+                context.env.insert_const(var, value);
                 Ok(Some(Value::Null))
             }
             Statement::TypedVarStmt(ty, var, expr) | Statement::TypedLetStmt(ty, var, expr) => {
@@ -134,15 +134,6 @@ impl Evaluator {
                 context.env.insert(var, value);
                 Ok(Some(Value::Null))
             }
-            Statement::AssignStmt(var, expr) => {
-                if !context.env.contains_key(&var) {
-                    return Err(CarbonError::undefined_variable(&var));
-                }
-                Self::check_not_const(context, &var)?;
-                let value = self.eval_expr(context, expr)?;
-                context.env.insert(var, value);
-                Ok(Some(Value::Null))
-            }
             Statement::FnDeclStmt(name, params, return_type, statements, return_expr) => {
                 Self::check_not_const(context, &name)?;
                 let func = Value::TypedFunction {
@@ -151,7 +142,6 @@ impl Evaluator {
                     return_type,
                     statements,
                     return_expr: Box::new(return_expr),
-                    consts: context.consts.clone(),
                 };
                 context.env.insert(name, func);
                 Ok(Some(Value::Null))
@@ -159,12 +149,14 @@ impl Evaluator {
             Statement::ClassStmt(class_name, parent_class, members) => {
                 let mut fields = Vec::new();
                 let mut methods = Vec::new();
+                let mut method_scopes = HashMap::new();
 
                 // Inherit from parent class if specified
                 if let Some(parent_name) = &parent_class {
                     if let Some(parent_def) = context.classes.get(parent_name) {
                         fields.extend(parent_def.fields.clone());
                         methods.extend(parent_def.methods.clone());
+                        method_scopes.extend(parent_def.method_scopes.clone());
                     } else {
                         return Err(CarbonError::runtime_error(&format!("Parent class '{}' not found", parent_name)));
                     }
@@ -176,6 +168,7 @@ impl Evaluator {
                             fields.push(field_name);
                         }
                         ClassMember::MethodDecl(method_name, param, expr) => {
+                            method_scopes.insert(method_name.clone(), context.env.clone());
                             // Override parent methods if they exist
                             if let Some(pos) = methods.iter().position(|(name, _, _)| name == &method_name) {
                                 methods[pos] = (method_name, param, expr);
@@ -189,7 +182,13 @@ impl Evaluator {
                 // Generate automatic getters, setters, and init method
                 self.generate_automatic_methods(&fields, &mut methods);
 
-                let class_def = ClassDef { fields, methods };
+                // Generated methods only use `this` and their parameter; give any
+                // method without a scope yet this class's declaring scope
+                for (method_name, _, _) in &methods {
+                    method_scopes.entry(method_name.clone()).or_insert_with(|| context.env.clone());
+                }
+
+                let class_def = ClassDef { fields, methods, method_scopes };
                 context.classes.insert(class_name, class_def);
                 Ok(Some(Value::Null))
             }
@@ -199,26 +198,11 @@ impl Evaluator {
                 match array_value {
                     Value::Array(values) => {
                         let mut last_value = Value::Null;
-                        let outer_consts = context.consts.clone();
                         for value in values {
-                            // A const declared in the body is fresh on every pass.
-                            context.consts = outer_consts.clone();
-                            context.env.insert(var.clone(), value);
-                            for stmt in &statements {
-                                if let Some(val) = self.eval_statement(context, stmt.clone())? {
-                                    // Handle Print values immediately
-                                    match &val {
-                                        Value::Print(output) => {
-                                            println!("{}", output);
-                                        }
-                                        _ => {
-                                            last_value = val;
-                                        }
-                                    }
-                                }
-                            }
+                            let iteration_env = context.env.child();
+                            iteration_env.insert(var.clone(), value);
+                            self.eval_loop_body(context, iteration_env, &statements, &mut last_value)?;
                         }
-                        context.consts = outer_consts;
                         Ok(Some(last_value))
                     }
                     _ => Err(CarbonError::type_error(
@@ -228,86 +212,53 @@ impl Evaluator {
             }
             Statement::WhileStmt(condition, statements) => {
                 let mut last_value = Value::Null;
-                let outer_consts = context.consts.clone();
                 loop {
-                    // A const declared in the body is fresh on every pass.
-                    context.consts = outer_consts.clone();
                     let cond_val = self.eval_expr(context, condition.clone())?;
                     if !cond_val.is_truthy() {
                         break;
                     }
-                    for stmt in &statements {
-                        if let Some(val) = self.eval_statement(context, stmt.clone())? {
-                            // Handle Print values immediately
-                            match &val {
-                                Value::Print(output) => {
-                                    println!("{}", output);
-                                }
-                                _ => {
-                                    last_value = val;
-                                }
-                            }
-                        }
-                    }
+                    let iteration_env = context.env.child();
+                    self.eval_loop_body(context, iteration_env, &statements, &mut last_value)?;
                 }
-                context.consts = outer_consts;
                 Ok(Some(last_value))
             }
             Statement::DoWhileStmt(statements, condition) => {
                 let mut last_value = Value::Null;
-                let outer_consts = context.consts.clone();
                 loop {
-                    // A const declared in the body is fresh on every pass.
-                    context.consts = outer_consts.clone();
                     // Execute the body first (at least once)
-                    for stmt in &statements {
-                        if let Some(val) = self.eval_statement(context, stmt.clone())? {
-                            // Handle Print values immediately
-                            match &val {
-                                Value::Print(output) => {
-                                    println!("{}", output);
-                                }
-                                _ => {
-                                    last_value = val;
-                                }
-                            }
-                        }
-                    }
+                    let iteration_env = context.env.child();
+                    self.eval_loop_body(context, iteration_env, &statements, &mut last_value)?;
                     // Then check the condition
                     let cond_val = self.eval_expr(context, condition.clone())?;
                     if !cond_val.is_truthy() {
                         break;
                     }
                 }
-                context.consts = outer_consts;
                 Ok(Some(last_value))
             }
             Statement::CompoundAssignStmt(var, op, expr) => {
                 let current = context.env.get(&var)
-                    .ok_or_else(|| CarbonError::undefined_variable(&var))?
-                    .clone();
+                    .ok_or_else(|| CarbonError::undefined_variable(&var))?;
                 Self::check_not_const(context, &var)?;
                 let right = self.eval_expr(context, expr)?;
                 let result = self.eval_compound_assignment(op, current, right)?;
-                context.env.insert(var, result.clone());
+                context.env.assign(&var, result.clone());
                 Ok(Some(result))
             }
             Statement::IncrementStmt(var) => {
                 let current = context.env.get(&var)
-                    .ok_or_else(|| CarbonError::undefined_variable(&var))?
-                    .clone();
+                    .ok_or_else(|| CarbonError::undefined_variable(&var))?;
                 Self::check_not_const(context, &var)?;
                 let result = self.eval_increment(current)?;
-                context.env.insert(var, result.clone());
+                context.env.assign(&var, result.clone());
                 Ok(Some(result))
             }
             Statement::DecrementStmt(var) => {
                 let current = context.env.get(&var)
-                    .ok_or_else(|| CarbonError::undefined_variable(&var))?
-                    .clone();
+                    .ok_or_else(|| CarbonError::undefined_variable(&var))?;
                 Self::check_not_const(context, &var)?;
                 let result = self.eval_decrement(current)?;
-                context.env.insert(var, result.clone());
+                context.env.assign(&var, result.clone());
                 Ok(Some(result))
             }
             Statement::PointerAssignStmt(ptr_expr, value_expr) => {
@@ -346,60 +297,80 @@ impl Evaluator {
         }
     }
 
-    /// Run a `{ ... }` block. Its value is that of its last statement if it
-    /// is an expression statement, else null.
-    ///
-    /// Names the block declares (`let x = ...`, `fn f`, ...) are local to it:
-    /// afterwards they get back their previous binding. Updates to outer
-    /// variables (`x += 1`, `x++`) persist.
-    fn exec_block(&mut self, context: &mut Context, statements: &[Statement]) -> Result<Value> {
-        // Outer bindings of names this block declares, recorded just before
-        // each declaration runs so earlier updates to the outer variable count.
-        let mut shadowed: Vec<(String, Option<Value>)> = Vec::new();
-        let result = self.exec_block_statements(context, statements, &mut shadowed);
-
-        for (name, previous) in shadowed.into_iter().rev() {
-            match previous {
-                Some(value) => context.env.insert(name, value),
-                None => context.env.remove(&name),
-            };
+    /// Runs one loop iteration's statements in `iteration_env`, a fresh child
+    /// scope, so `let`s stay inside the iteration and closures made in the body
+    /// keep that iteration's bindings. The enclosing scope is restored even if
+    /// a statement fails. Print values are printed immediately; any other
+    /// statement value becomes `last_value`.
+    fn eval_loop_body(
+        &mut self,
+        context: &mut Context,
+        iteration_env: Env,
+        statements: &[Statement],
+        last_value: &mut Value,
+    ) -> Result<()> {
+        let outer_env = std::mem::replace(&mut context.env, iteration_env);
+        let mut outcome = Ok(());
+        for stmt in statements {
+            match self.eval_statement(context, stmt.clone()) {
+                Ok(Some(Value::Print(output))) => println!("{}", output),
+                Ok(Some(val)) => *last_value = val,
+                Ok(None) => {}
+                Err(e) => {
+                    outcome = Err(e);
+                    break;
+                }
+            }
         }
+        context.env = outer_env;
+        outcome
+    }
+
+    /// Run a `{ ... }` block in a new child scope. Its value is that of its
+    /// last statement if it is an expression statement, else null. Names the
+    /// block declares stay local to it; updates to outer variables persist
+    /// (they resolve to the outer cells through the scope chain).
+    fn exec_block(&mut self, context: &mut Context, statements: &[Statement]) -> Result<Value> {
+        let block_env = context.env.child();
+        let outer_env = std::mem::replace(&mut context.env, block_env);
+        let mut result = Ok(Value::Null);
+        for (i, stmt) in statements.iter().enumerate() {
+            match self.eval_statement(context, stmt.clone()) {
+                Ok(value) => {
+                    if i + 1 == statements.len() && matches!(stmt, Statement::ExprStmt(_)) {
+                        result = Ok(value.unwrap_or(Value::Null));
+                    }
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        context.env = outer_env;
         result
     }
 
-    fn exec_block_statements(
-        &mut self,
-        context: &mut Context,
-        statements: &[Statement],
-        shadowed: &mut Vec<(String, Option<Value>)>,
-    ) -> Result<Value> {
-        let mut last_value = Value::Null;
-        for (i, stmt) in statements.iter().enumerate() {
-            for name in Self::declared_names(stmt) {
-                if !shadowed.iter().any(|(seen, _)| seen == &name) {
-                    let previous = context.env.get(&name).cloned();
-                    shadowed.push((name, previous));
+    /// Bind call arguments to parameter names: several arguments arrive as a
+    /// tuple, none as null.
+    fn bind_args(env: &Env, params: &[String], arg: Value) -> Result<()> {
+        match (params.len(), arg) {
+            (0, Value::Null) => Ok(()),
+            (1, arg) => {
+                env.insert(params[0].clone(), arg);
+                Ok(())
+            }
+            (n, Value::Tuple(args)) if n > 1 => {
+                if args.len() != n {
+                    return Err(CarbonError::arity_mismatch(n, args.len()));
                 }
+                for (name, value) in params.iter().zip(args) {
+                    env.insert(name.clone(), value);
+                }
+                Ok(())
             }
-            let value = self.eval_statement(context, stmt.clone())?.unwrap_or(Value::Null);
-            if i + 1 == statements.len() && matches!(stmt, Statement::ExprStmt(_)) {
-                last_value = value;
-            }
-        }
-        Ok(last_value)
-    }
-
-    /// Names a statement declares in the scope it appears in.
-    fn declared_names(stmt: &Statement) -> Vec<String> {
-        match stmt {
-            Statement::LetStmt(name, _)
-            | Statement::ConstStmt(name, _)
-            | Statement::VarStmt(name, _)
-            | Statement::TypedVarStmt(_, name, _)
-            | Statement::TypedLetStmt(_, name, _)
-            | Statement::FnDeclStmt(name, _, _, _, _) => vec![name.clone()],
-            Statement::MultipleAssignStmt(names, _) => names.clone(),
-            _ => Vec::new(),
+            (n, Value::Null) => Err(CarbonError::arity_mismatch(n, 0)),
+            (n, _) => Err(CarbonError::arity_mismatch(n, 1)),
         }
     }
 
@@ -443,56 +414,6 @@ impl Evaluator {
             Err(CarbonError::ReturnSignal(value)) => Ok(*value),
             other => other,
         }
-    }
-
-    /// Bind call arguments to parameter names: several arguments arrive as a
-    /// tuple, none as null.
-    fn bind_args(env: &mut Environment, params: &[String], arg: Value) -> Result<()> {
-        match (params.len(), arg) {
-            (0, Value::Null) => Ok(()),
-            (1, arg) => {
-                env.insert(params[0].clone(), arg);
-                Ok(())
-            }
-            (n, Value::Tuple(args)) if n > 1 => {
-                if args.len() != n {
-                    return Err(CarbonError::arity_mismatch(n, args.len()));
-                }
-                for (name, value) in params.iter().zip(args) {
-                    env.insert(name.clone(), value);
-                }
-                Ok(())
-            }
-            (n, Value::Null) => Err(CarbonError::arity_mismatch(n, 0)),
-            (n, _) => Err(CarbonError::arity_mismatch(n, 1)),
-        }
-    }
-
-    /// Call a user-defined method on an object.
-    fn call_method(&mut self, context: &mut Context, object: Value, method_name: &str, arg: Value) -> Result<Value> {
-        let (param, body) = match &object {
-            Value::Object { methods, .. } => methods
-                .get(method_name)
-                .cloned()
-                .ok_or_else(|| CarbonError::runtime_error(&format!("Method '{}' not found", method_name)))?,
-            _ => return Err(CarbonError::type_error("Method call requires an object")),
-        };
-
-        let mut method_env = context.env.clone();
-        // `param` holds the parameter names joined with ',' ("" for none).
-        let params: Vec<String> = if param.is_empty() {
-            Vec::new()
-        } else {
-            param.split(',').map(str::to_string).collect()
-        };
-        Self::bind_args(&mut method_env, &params, arg)?;
-        method_env.insert("this".to_string(), object);
-
-        let old_env = std::mem::replace(&mut context.env, method_env);
-        let result = self.eval_expr(context, body);
-        context.env = old_env;
-
-        Self::catch_return(result)
     }
 
     /// Helper method to handle builtin implementation functions
@@ -618,7 +539,6 @@ impl Evaluator {
                     Ok(result)
                 } else {
                     context.env.get(&name)
-                        .cloned()
                         .ok_or_else(|| CarbonError::undefined_variable(&name))
                 }
             }
@@ -658,20 +578,21 @@ impl Evaluator {
                 self.eval_dereference(value)
             }
             Expr::AddressOfExpr(expr) => {
-                let value = self.eval_expr(context, *expr)?;
-                Ok(Value::Pointer(Box::new(value)))
+                let slot = self.eval_place(context, *expr)?;
+                Ok(Value::Pointer(Ref(slot)))
             }
-            Expr::PtrArithExpr(ptr_expr, offset) => {
-                let ptr_value = self.eval_expr(context, *ptr_expr)?;
-                self.eval_pointer_arithmetic(ptr_value, offset)
+            Expr::AssignExpr(target, value_expr) => {
+                if let Expr::VarExpr(name) = target.as_ref() {
+                    Self::check_not_const(context, name)?;
+                }
+                let slot = self.eval_place(context, *target)?;
+                let value = self.eval_expr(context, *value_expr)?;
+                *slot.borrow_mut() = value.clone();
+                Ok(value)
             }
-            Expr::PtrIncrementExpr(ptr_expr) => {
+            Expr::PtrArithExpr(ptr_expr, _) | Expr::PtrIncrementExpr(ptr_expr) | Expr::PtrDecrementExpr(ptr_expr) => {
                 let ptr_value = self.eval_expr(context, *ptr_expr)?;
-                self.eval_pointer_arithmetic(ptr_value, 1)
-            }
-            Expr::PtrDecrementExpr(ptr_expr) => {
-                let ptr_value = self.eval_expr(context, *ptr_expr)?;
-                self.eval_pointer_arithmetic(ptr_value, -1)
+                self.eval_pointer_arithmetic(ptr_value)
             }
             Expr::MultipleReturnExpr(exprs) => {
                 let values = self.eval_expr_collection(context, exprs)?;
@@ -817,21 +738,39 @@ impl Evaluator {
                 Ok(Value::LinkedList(list))
             }
             Expr::DataStructureMethodCall(obj_expr, method_name, args) => {
-                let mut obj = self.eval_expr(context, *obj_expr)?;
-                let mut evaluated_args = self.eval_expr_collection(context, args)?;
+                // When the receiver is a variable, field or *pointer, mutating
+                // methods (push, pop, put, ...) write the result back to it.
+                let place = if matches!(*obj_expr, Expr::VarExpr(_) | Expr::FieldAccessExpr(..) | Expr::DerefExpr(_)) {
+                    Some(self.eval_place(context, *obj_expr.clone())?)
+                } else {
+                    None
+                };
+                let mut obj = match &place {
+                    Some(slot) => slot.borrow().clone(),
+                    None => self.eval_expr(context, *obj_expr)?,
+                };
+                let evaluated_args = self.eval_expr_collection(context, args)?;
+                // A data structure is a value: re-read it now, so changes the
+                // arguments made to it (`l.push(l.pop())`) are not overwritten by a
+                // stale copy. An object is a reference, captured before the
+                // arguments like any method call's receiver (`a.add(a = b)`).
+                if let Some(slot) = &place {
+                    if !matches!(obj, Value::Object { .. }) {
+                        obj = slot.borrow().clone();
+                    }
+                }
 
-                // Names like `add` or `get` also parse here; on a class
-                // instance they mean the class's own method.
-                if matches!(obj, Value::Object { .. }) {
+                // A class's own method may share a name with a built-in one (e.g. `add`)
+                if let Value::Object { .. } = obj {
                     let arg = match evaluated_args.len() {
                         0 => Value::Null,
-                        1 => evaluated_args.remove(0),
+                        1 => evaluated_args.into_iter().next().unwrap(),
                         _ => Value::Tuple(evaluated_args),
                     };
                     return self.call_method(context, obj, &method_name, arg);
                 }
 
-                match method_name.as_str() {
+                let result = match method_name.as_str() {
                     // ArrayList methods
                     "push" if evaluated_args.len() == 1 => {
                         obj.arraylist_push(evaluated_args[0].clone())?;
@@ -924,7 +863,16 @@ impl Evaluator {
 
                     _ => Err(CarbonError::runtime_error(&format!(
                         "Unknown method '{}' or wrong number of arguments", method_name)))
+                };
+
+                if let (Some(slot), Ok(_)) = (&place, &result) {
+                    if matches!(method_name.as_str(),
+                        "push" | "pop" | "set" | "add" | "remove" | "put" | "enqueue" | "dequeue" | "prepend")
+                    {
+                        *slot.borrow_mut() = obj;
+                    }
                 }
+                result
             }
 
             // Object-oriented features
@@ -933,23 +881,19 @@ impl Evaluator {
                     .ok_or_else(|| CarbonError::undefined_class(&class_name))?
                     .clone();
 
-                let mut field_values = HashMap::new();
                 let mut method_map = HashMap::new();
-
-                // Initialize fields to null
-                for field in &class_def.fields {
-                    field_values.insert(field.clone(), Value::Null);
-                }
 
                 // Store methods
                 for (method_name, param, expr) in &class_def.methods {
                     method_map.insert(method_name.clone(), (param.clone(), expr.clone()));
                 }
 
+                // Every field starts as null in its own storage cell
                 Ok(Value::Object {
                     class_name,
-                    fields: field_values,
-                    methods: method_map,
+                    fields: ObjectFields::new(class_def.fields.iter().cloned()),
+                    methods: Rc::new(method_map),
+                    method_scopes: Rc::new(class_def.method_scopes.clone()),
                 })
             }
             Expr::FieldAccessExpr(object_expr, field_name) => {
@@ -957,7 +901,6 @@ impl Evaluator {
                 match object {
                     Value::Object { fields, .. } => {
                         fields.get(&field_name)
-                            .cloned()
                             .ok_or_else(|| CarbonError::runtime_error(&format!("Field '{}' not found", field_name)))
                     }
                     _ => Err(CarbonError::type_error("Field access requires an object")),
@@ -970,7 +913,6 @@ impl Evaluator {
             }
             Expr::ThisExpr => {
                 context.env.get("this")
-                    .cloned()
                     .ok_or_else(|| CarbonError::runtime_error("'this' is not available in this context"))
             }
 
@@ -982,8 +924,12 @@ impl Evaluator {
                     Value::Array(values) => {
                         let mut last_value = Value::Null;
                         for value in values {
-                            context.env.insert(var.clone(), value);
-                            last_value = self.eval_expr(context, *body_expr.clone())?;
+                            let iteration_env = context.env.child();
+                            iteration_env.insert(var.clone(), value);
+                            let outer_env = std::mem::replace(&mut context.env, iteration_env);
+                            let result = self.eval_expr(context, *body_expr.clone());
+                            context.env = outer_env;
+                            last_value = result?;
                         }
                         Ok(last_value)
                     }
@@ -1003,16 +949,55 @@ impl Evaluator {
         }
     }
 
+    /// Calls `method_name` on `object`. The method body runs in a scope where
+    /// the object's fields are visible by name and share the object's storage,
+    /// so `result = result + v` and `this.result = v` both update the object.
+    fn call_method(&mut self, context: &mut Context, object: Value, method_name: &str, arg: Value) -> Result<Value> {
+        let (param, body, fields_scope) = match &object {
+            Value::Object { fields, methods, method_scopes, .. } => {
+                let (param, body) = methods.get(method_name).cloned().ok_or_else(|| {
+                    CarbonError::runtime_error(&format!("Method '{}' not found", method_name))
+                })?;
+                // Parent on the method's declaring scope, not the caller's: a method
+                // must not see (or overwrite) the locals or fields of whoever called it
+                let declaring_scope = method_scopes.get(method_name).ok_or_else(|| {
+                    CarbonError::runtime_error(&format!("Method '{}' has no scope", method_name))
+                })?;
+                let fields_scope = declaring_scope.child();
+                for (name, slot) in fields.iter() {
+                    fields_scope.bind_slot(name.clone(), slot.clone());
+                }
+                (param, body, fields_scope)
+            }
+            _ => return Err(CarbonError::type_error("Method call requires an object")),
+        };
+
+        let method_env = fields_scope.child();
+        method_env.insert("this".to_string(), object);
+        // `param` holds the parameter names joined with ',' ("" for none).
+        let params: Vec<String> = if param.is_empty() {
+            Vec::new()
+        } else {
+            param.split(',').map(str::to_string).collect()
+        };
+        Self::bind_args(&method_env, &params, arg)?;
+
+        let old_env = std::mem::replace(&mut context.env, method_env);
+        let result = self.eval_expr(context, body);
+        context.env = old_env;
+        Self::catch_return(result)
+    }
+
     fn eval_binary_op(&self, op: BOp, left: Value, right: Value) -> Result<Value> {
         match op {
             BOp::PlusOp => {
                 // Check if this is pointer arithmetic
                 match (&left, &right) {
-                    (Value::Pointer(_), Value::Int(offset)) => {
-                        self.eval_pointer_arithmetic(left, *offset)
+                    (Value::Pointer(_) | Value::NullPointer, Value::Int(_)) => {
+                        self.eval_pointer_arithmetic(left)
                     }
-                    (Value::Int(offset), Value::Pointer(_)) => {
-                        self.eval_pointer_arithmetic(right, *offset)
+                    (Value::Int(_), Value::Pointer(_) | Value::NullPointer) => {
+                        self.eval_pointer_arithmetic(right)
                     }
                     _ => self.eval_add(left, right)
                 }
@@ -1020,8 +1005,8 @@ impl Evaluator {
             BOp::MinusOp => {
                 // Check if this is pointer arithmetic
                 match (&left, &right) {
-                    (Value::Pointer(_), Value::Int(offset)) => {
-                        self.eval_pointer_arithmetic(left, -*offset)
+                    (Value::Pointer(_) | Value::NullPointer, Value::Int(_)) => {
+                        self.eval_pointer_arithmetic(left)
                     }
                     _ => self.eval_subtract(left, right)
                 }
@@ -1224,6 +1209,8 @@ impl Evaluator {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Null, Value::Null) => true,
+            (Value::Pointer(a), Value::Pointer(b)) => a == b,
+            (Value::Object { fields: a, .. }, Value::Object { fields: b, .. }) => a == b,
             (Value::Array(a), Value::Array(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| self.values_equal(x, y))
             }
@@ -1294,16 +1281,16 @@ impl Evaluator {
     }
 
     fn call_typed_function(&mut self, context: &mut Context, func: Value, args: Vec<Value>) -> Result<Value> {
-        let (env, params, return_type, statements, return_expr, consts) = match func {
-            Value::TypedFunction { env, params, return_type, statements, return_expr, consts } =>
-                (env, params, return_type, statements, return_expr, consts),
+        let (env, params, return_type, statements, return_expr) = match func {
+            Value::TypedFunction { env, params, return_type, statements, return_expr } =>
+                (env, params, return_type, statements, return_expr),
             _ => return Err(CarbonError::type_error("Cannot apply non-function value")),
         };
         if params.len() != args.len() {
             return Err(CarbonError::arity_mismatch(params.len(), args.len()));
         }
 
-        let mut func_env = env;
+        let func_env = env.child();
         for ((param_type, param_name), arg) in params.iter().zip(args) {
             if !value_matches_type(&arg, param_type) {
                 return Err(CarbonError::type_error(&format!(
@@ -1314,17 +1301,12 @@ impl Evaluator {
             func_env.insert(param_name.clone(), arg);
         }
 
-        // Names that were const where the function was defined stay const inside it;
-        // parameters shadow them.
-        let func_consts: HashSet<Var> = consts.into_iter()
-            .filter(|name| !params.iter().any(|(_, p)| p == name))
-            .collect();
-        let old_consts = std::mem::replace(&mut context.consts, func_consts);
+        // Parameters live in a child of the defining scope, so they shadow
+        // outer constants of the same name
         let old_env = std::mem::replace(&mut context.env, func_env);
         let result = Self::catch_return(self.run_function_body(context, &statements, *return_expr));
         // Restore the caller's state on every path, errors included.
         context.env = old_env;
-        context.consts = old_consts;
 
         let value = result?;
         if let Some(types) = &return_type {
@@ -1343,7 +1325,7 @@ impl Evaluator {
     }
 
     fn check_not_const(context: &Context, var: &str) -> Result<()> {
-        if context.consts.contains(var) {
+        if context.env.is_const(var) {
             return Err(CarbonError::runtime_error(&format!(
                 "cannot assign to constant '{}'", var
             )));
@@ -1365,7 +1347,7 @@ impl Evaluator {
                 self.call_typed_function(context, func, args)
             }
             Value::Function { env, param, body } => {
-                let mut func_env = env;
+                let func_env = env.child();
                 func_env.insert(param, arg);
 
                 let old_env = std::mem::replace(&mut context.env, func_env);
@@ -1389,7 +1371,7 @@ impl Evaluator {
                 let captured_fn = arg;
 
                 // Create a closure that captures the function
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_fn".to_string(), captured_fn);
 
                 Ok(Value::Function {
@@ -1402,7 +1384,7 @@ impl Evaluator {
                 // filter(predicate) returns a function that takes an array
                 let captured_predicate = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_predicate".to_string(), captured_predicate);
 
                 Ok(Value::Function {
@@ -1415,7 +1397,7 @@ impl Evaluator {
                 // fold(fn) returns a function that takes initial value, then array
                 let captured_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_fold_fn".to_string(), captured_fn);
 
                 Ok(Value::Function {
@@ -1431,7 +1413,7 @@ impl Evaluator {
                 // forEach(fn) returns a function that takes an array
                 let captured_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_foreach_fn".to_string(), captured_fn);
 
                 Ok(Value::Function {
@@ -1444,7 +1426,7 @@ impl Evaluator {
                 // find(predicate) returns a function that takes an array
                 let captured_predicate = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_find_predicate".to_string(), captured_predicate);
 
                 Ok(Value::Function {
@@ -1457,7 +1439,7 @@ impl Evaluator {
                 // any(predicate) returns a function that takes an array
                 let captured_predicate = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_any_predicate".to_string(), captured_predicate);
 
                 Ok(Value::Function {
@@ -1470,7 +1452,7 @@ impl Evaluator {
                 // all(predicate) returns a function that takes an array
                 let captured_predicate = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_all_predicate".to_string(), captured_predicate);
 
                 Ok(Value::Function {
@@ -1483,7 +1465,7 @@ impl Evaluator {
                 // compose(f) returns a function that takes g, then x
                 let captured_f = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_compose_f".to_string(), captured_f);
 
                 Ok(Value::Function {
@@ -1499,7 +1481,7 @@ impl Evaluator {
                 // zip(array1) returns a function that takes array2
                 let captured_array1 = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_zip_array1".to_string(), captured_array1);
 
                 Ok(Value::Function {
@@ -1512,7 +1494,7 @@ impl Evaluator {
                 // flatMap(fn) returns a function that takes an array
                 let captured_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_flatmap_fn".to_string(), captured_fn);
 
                 Ok(Value::Function {
@@ -1525,7 +1507,7 @@ impl Evaluator {
                 // partition(predicate) returns a function that takes an array
                 let captured_predicate = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_partition_predicate".to_string(), captured_predicate);
 
                 Ok(Value::Function {
@@ -1538,7 +1520,7 @@ impl Evaluator {
                 // groupBy(keyFn) returns a function that takes an array
                 let captured_key_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_groupby_key_fn".to_string(), captured_key_fn);
 
                 Ok(Value::Function {
@@ -1551,7 +1533,7 @@ impl Evaluator {
                 // take(n) returns a function that takes an array
                 let captured_n = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_take_n".to_string(), captured_n);
 
                 Ok(Value::Function {
@@ -1564,7 +1546,7 @@ impl Evaluator {
                 // drop(n) returns a function that takes an array
                 let captured_n = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_drop_n".to_string(), captured_n);
 
                 Ok(Value::Function {
@@ -1587,7 +1569,7 @@ impl Evaluator {
                 // sort(compareFn) returns a function that takes an array
                 let captured_compare_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_sort_compare_fn".to_string(), captured_compare_fn);
 
                 Ok(Value::Function {
@@ -1620,7 +1602,7 @@ impl Evaluator {
                 // zipWith(combineFn) returns a function that takes array1, then array2
                 let captured_combine_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_zipwith_combine_fn".to_string(), captured_combine_fn);
 
                 Ok(Value::Function {
@@ -1636,7 +1618,7 @@ impl Evaluator {
                 // scan(fn) returns a function that takes initial value, then array
                 let captured_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_scan_fn".to_string(), captured_fn);
 
                 Ok(Value::Function {
@@ -1653,7 +1635,7 @@ impl Evaluator {
                 // concatMap is an alias for flatMap
                 let captured_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_flatmap_fn".to_string(), captured_fn);
 
                 Ok(Value::Function {
@@ -1666,7 +1648,7 @@ impl Evaluator {
                 // chunk(size) returns a function that takes an array
                 let captured_size = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_chunk_size".to_string(), captured_size);
 
                 Ok(Value::Function {
@@ -1679,7 +1661,7 @@ impl Evaluator {
                 // window(size) returns a function that takes an array
                 let captured_size = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_window_size".to_string(), captured_size);
 
                 Ok(Value::Function {
@@ -1692,7 +1674,7 @@ impl Evaluator {
                 // intercalate(separator) returns a function that takes an array
                 let captured_separator = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_intercalate_separator".to_string(), captured_separator);
 
                 Ok(Value::Function {
@@ -1706,7 +1688,7 @@ impl Evaluator {
                 match arg {
                     Value::Array(arrays) => {
                         // Call implementation directly
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("arrays".to_string(), Value::Array(arrays));
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_transpose_implementation(context);
@@ -1720,7 +1702,7 @@ impl Evaluator {
                 // max() takes an array directly (no currying needed), or optionally a comparator
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_max_implementation(context);
@@ -1730,7 +1712,7 @@ impl Evaluator {
                     _ => {
                         // If arg is a function, it's a comparator - return curried function
                         let captured_comparator = arg;
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("__captured_max_comparator".to_string(), captured_comparator);
 
                         Ok(Value::Function {
@@ -1745,7 +1727,7 @@ impl Evaluator {
                 // min() takes an array directly (no currying needed), or optionally a comparator
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_min_implementation(context);
@@ -1755,7 +1737,7 @@ impl Evaluator {
                     _ => {
                         // If arg is a function, it's a comparator - return curried function
                         let captured_comparator = arg;
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("__captured_min_comparator".to_string(), captured_comparator);
 
                         Ok(Value::Function {
@@ -1770,7 +1752,7 @@ impl Evaluator {
                 // count(predicate) returns a function that takes an array
                 let captured_predicate = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_count_predicate".to_string(), captured_predicate);
 
                 Ok(Value::Function {
@@ -1783,7 +1765,7 @@ impl Evaluator {
                 // sum() takes an array, arraylist, set, stack, or queue directly (no currying needed)
                 match arg {
                     Value::Array(_) | Value::ArrayList(_) | Value::Set(_) | Value::Stack(_) | Value::Queue(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_sum_implementation(context);
@@ -1797,7 +1779,7 @@ impl Evaluator {
                 // product() takes an array directly (no currying needed)
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_product_implementation(context);
@@ -1811,7 +1793,7 @@ impl Evaluator {
                 // head() takes an array directly (no currying needed)
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_head_implementation(context);
@@ -1825,7 +1807,7 @@ impl Evaluator {
                 // tail() takes an array directly (no currying needed)
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_tail_implementation(context);
@@ -1839,7 +1821,7 @@ impl Evaluator {
                 // init() takes an array directly (no currying needed)
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_init_implementation(context);
@@ -1853,7 +1835,7 @@ impl Evaluator {
                 // last() takes an array directly (no currying needed)
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_last_implementation(context);
@@ -1867,7 +1849,7 @@ impl Evaluator {
                 // repeat(element) returns a function that takes count
                 let captured_element = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_repeat_element".to_string(), captured_element);
 
                 Ok(Value::Function {
@@ -1880,7 +1862,7 @@ impl Evaluator {
                 // range(start) returns a function that takes end
                 let captured_start = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_range_start".to_string(), captured_start);
 
                 Ok(Value::Function {
@@ -1893,7 +1875,7 @@ impl Evaluator {
                 // intersperse(element) returns a function that takes an array
                 let captured_element = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_intersperse_element".to_string(), captured_element);
 
                 Ok(Value::Function {
@@ -1906,7 +1888,7 @@ impl Evaluator {
                 // sortBy(keyFn) returns a function that takes an array
                 let captured_key_fn = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_sortby_key_fn".to_string(), captured_key_fn);
 
                 Ok(Value::Function {
@@ -1919,7 +1901,7 @@ impl Evaluator {
                 // nub is an alias for unique
                 match arg {
                     Value::Array(_) => {
-                        let mut env = context.env.clone();
+                        let env = context.env.child();
                         env.insert("array".to_string(), arg);
                         let old_env = std::mem::replace(&mut context.env, env);
                         let result = self.builtin_nub_implementation(context);
@@ -1990,7 +1972,7 @@ impl Evaluator {
                 // pow(base) returns a function that takes exponent
                 let captured_base = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_pow_base".to_string(), captured_base);
 
                 Ok(Value::Function {
@@ -2017,7 +1999,7 @@ impl Evaluator {
                 // split(string) returns a function that takes delimiter
                 let captured_string = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_split_string".to_string(), captured_string);
 
                 Ok(Value::Function {
@@ -2030,7 +2012,7 @@ impl Evaluator {
                 // join(delimiter) returns a function that takes array
                 let captured_delimiter = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_join_delimiter".to_string(), captured_delimiter);
 
                 Ok(Value::Function {
@@ -2043,7 +2025,7 @@ impl Evaluator {
                 // substring(string) returns a function that takes start, then end
                 let captured_string = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_substring_string".to_string(), captured_string);
 
                 Ok(Value::Function {
@@ -2059,7 +2041,7 @@ impl Evaluator {
                 // indexOf(string) returns a function that takes substring
                 let captured_string = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_indexof_string".to_string(), captured_string);
 
                 Ok(Value::Function {
@@ -2072,7 +2054,7 @@ impl Evaluator {
                 // replace(string) returns a function that takes old, then new
                 let captured_string = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_replace_string".to_string(), captured_string);
 
                 Ok(Value::Function {
@@ -2088,7 +2070,7 @@ impl Evaluator {
                 // startsWith(string) returns a function that takes prefix
                 let captured_string = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_startswith_string".to_string(), captured_string);
 
                 Ok(Value::Function {
@@ -2101,7 +2083,7 @@ impl Evaluator {
                 // endsWith(string) returns a function that takes suffix
                 let captured_string = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_endswith_string".to_string(), captured_string);
 
                 Ok(Value::Function {
@@ -2135,7 +2117,7 @@ impl Evaluator {
                 // concat(array1) returns a function that takes array2
                 let captured_array1 = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_concat_array1".to_string(), captured_array1);
 
                 Ok(Value::Function {
@@ -2148,7 +2130,7 @@ impl Evaluator {
                 // includes(array) returns a function that takes element
                 let captured_array = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_includes_array".to_string(), captured_array);
 
                 Ok(Value::Function {
@@ -2161,7 +2143,7 @@ impl Evaluator {
                 // slice(array) returns a function that takes start, then end
                 let captured_array = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_slice_array".to_string(), captured_array);
 
                 Ok(Value::Function {
@@ -2201,7 +2183,7 @@ impl Evaluator {
                 // randomInt(max) returns a random integer from 0 to max-1
                 let captured_max = arg;
 
-                let mut env = context.env.clone();
+                let env = context.env.child();
                 env.insert("__captured_randomint_max".to_string(), captured_max);
 
                 Ok(Value::Function {
@@ -2258,12 +2240,13 @@ impl Evaluator {
         for (pattern, expr) in cases {
             let mut bindings = HashMap::new();
             if self.matches_pattern_with_guards(&value, &pattern, &mut bindings, context)? {
-                // Create new environment with pattern bindings
-                let old_env = context.env.clone();
+                // Evaluate the arm in a child scope holding the pattern bindings
+                let arm_env = context.env.child();
                 for (var, val) in bindings {
-                    context.env.insert(var, val);
+                    arm_env.insert(var, val);
                 }
 
+                let old_env = std::mem::replace(&mut context.env, arm_env);
                 let result = self.eval_expr(context, expr);
                 context.env = old_env;
                 return result;
@@ -2286,12 +2269,13 @@ impl Evaluator {
                 // First check if the inner pattern matches
                 if value.matches_pattern(inner_pattern, bindings) {
                     // Create temporary environment with bindings for guard evaluation
-                    let old_env = context.env.clone();
+                    let guard_env = context.env.child();
                     for (var, val) in bindings.iter() {
-                        context.env.insert(var.clone(), val.clone());
+                        guard_env.insert(var.clone(), val.clone());
                     }
 
                     // Evaluate the guard expression
+                    let old_env = std::mem::replace(&mut context.env, guard_env);
                     let guard_result = self.eval_expr(context, *guard_expr.clone());
                     context.env = old_env;
 
@@ -2916,7 +2900,7 @@ impl Evaluator {
             .ok_or_else(|| CarbonError::runtime_error("Missing array parameter for max"))?
             .clone();
 
-        let comparator = context.env.get("__captured_max_comparator").cloned();
+        let comparator = context.env.get("__captured_max_comparator");
 
         match array {
             Value::Array(values) => {
@@ -2962,7 +2946,7 @@ impl Evaluator {
             .ok_or_else(|| CarbonError::runtime_error("Missing array parameter for min"))?
             .clone();
 
-        let comparator = context.env.get("__captured_min_comparator").cloned();
+        let comparator = context.env.get("__captured_min_comparator");
 
         match array {
             Value::Array(values) => {
@@ -3619,8 +3603,8 @@ impl Evaluator {
 
             // Check if setter already exists
             if !methods.iter().any(|(name, _, _)| name == &setter_name) {
-                let setter_expr = Expr::BOpExpr(
-                    BOp::EqOp,
+                // this.field = value  (evaluates to the value)
+                let setter_expr = Expr::AssignExpr(
                     Box::new(Expr::FieldAccessExpr(
                         Box::new(Expr::ThisExpr),
                         field.clone(),
@@ -3633,7 +3617,8 @@ impl Evaluator {
 
         // Add init method if it doesn't exist
         if !methods.iter().any(|(name, _, _)| name == "init") {
-            let init_expr = Expr::VarExpr("value".to_string());
+            // init(value) returns the object itself
+            let init_expr = Expr::ThisExpr;
             methods.push(("init".to_string(), "value".to_string(), init_expr));
         }
     }
@@ -3907,58 +3892,70 @@ impl Evaluator {
     }
 
     // Pointer operations
+
+    /// Resolves an assignable expression ("place") to its storage cell:
+    /// a variable, an object field, or the target of a pointer.
+    fn eval_place(&mut self, context: &mut Context, expr: Expr) -> Result<Slot> {
+        match expr {
+            Expr::VarExpr(name) => context.env.slot(&name)
+                .ok_or_else(|| CarbonError::undefined_variable(&name)),
+            Expr::ThisExpr => context.env.slot("this")
+                .ok_or_else(|| CarbonError::runtime_error("'this' is not available in this context")),
+            Expr::FieldAccessExpr(object_expr, field_name) => {
+                match self.eval_expr(context, *object_expr)? {
+                    Value::Object { fields, .. } => fields.slot(&field_name)
+                        .ok_or_else(|| CarbonError::runtime_error(&format!("Field '{}' not found", field_name))),
+                    _ => Err(CarbonError::type_error("Field access requires an object")),
+                }
+            }
+            Expr::DerefExpr(ptr_expr) => {
+                match self.eval_expr(context, *ptr_expr)? {
+                    Value::Pointer(ptr) => Ok(ptr.0),
+                    Value::NullPointer | Value::Null => Err(CarbonError::runtime_error("Cannot dereference null pointer")),
+                    _ => Err(CarbonError::type_error("Dereference operator (*) can only be applied to pointers")),
+                }
+            }
+            _ => Err(CarbonError::runtime_error(
+                "Cannot take the address of, or assign to, a temporary value: use a variable, a field or *pointer",
+            )),
+        }
+    }
+
     fn eval_dereference(&self, value: Value) -> Result<Value> {
         match value {
-            Value::Pointer(ptr) => Ok(*ptr),
-            Value::NullPointer => Err(CarbonError::runtime_error("Cannot dereference null pointer")),
+            Value::Pointer(ptr) => Ok(ptr.get()),
+            Value::NullPointer | Value::Null => Err(CarbonError::runtime_error("Cannot dereference null pointer")),
             _ => Err(CarbonError::type_error("Dereference operator (*) can only be applied to pointers")),
         }
     }
 
     fn eval_pointer_assignment(&self, ptr_value: Value, new_value: Value) -> Result<Value> {
         match ptr_value {
-            Value::Pointer(_) => {
-                // Note: In a real implementation, this would modify the memory location
-                // For now, we'll return the new value as a placeholder
-                // This is a limitation of the current implementation
+            Value::Pointer(ptr) => {
+                ptr.set(new_value.clone());
                 Ok(new_value)
             }
-            Value::NullPointer => Err(CarbonError::runtime_error("Cannot assign to null pointer")),
+            Value::NullPointer | Value::Null => Err(CarbonError::runtime_error("Cannot dereference null pointer")),
             _ => Err(CarbonError::type_error("Assignment target must be a pointer")),
         }
     }
 
-    fn eval_pointer_arithmetic(&self, ptr_value: Value, offset: i64) -> Result<Value> {
+    /// Pointer arithmetic is deliberately unsupported: a pointer refers to a
+    /// single variable or field, not to a block of memory, so there is no
+    /// neighbouring element for `p + 1` to point at.
+    fn eval_pointer_arithmetic(&self, ptr_value: Value) -> Result<Value> {
         match ptr_value {
-            Value::Pointer(ptr) => {
-                // For simplicity, we'll create a new pointer with the same value
-                // In a real implementation, this would adjust the memory address
-                if offset == 0 {
-                    Ok(Value::Pointer(ptr))
-                } else {
-                    // Create a conceptual "offset pointer"
-                    // This is a simplified implementation
-                    Ok(Value::Pointer(ptr))
-                }
-            }
-            Value::NullPointer => {
-                if offset == 0 {
-                    Ok(Value::NullPointer)
-                } else {
-                    Err(CarbonError::runtime_error("Cannot perform arithmetic on null pointer"))
-                }
-            }
+            Value::Pointer(_) | Value::NullPointer => Err(CarbonError::runtime_error(
+                "Pointer arithmetic is not supported: a pointer refers to a single variable or field, not to a block of memory",
+            )),
             _ => Err(CarbonError::type_error("Pointer arithmetic requires a pointer")),
         }
     }
 
+    /// Pointers are equal when they point at the same storage cell.
     fn eval_pointer_equality(&self, left: Value, right: Value) -> Result<Value> {
         match (left, right) {
-            (Value::Pointer(ptr1), Value::Pointer(ptr2)) => {
-                // Compare the pointed-to values for now
-                // In a real implementation, this would compare memory addresses
-                Ok(Value::Bool(self.values_equal(&ptr1, &ptr2)))
-            }
+            (Value::Pointer(ptr1), Value::Pointer(ptr2)) => Ok(Value::Bool(ptr1 == ptr2)),
             (Value::NullPointer, Value::NullPointer) => Ok(Value::Bool(true)),
             (Value::Pointer(_), Value::NullPointer) | (Value::NullPointer, Value::Pointer(_)) => {
                 Ok(Value::Bool(false))

@@ -118,10 +118,14 @@ fn const_inside_loop_body_is_fresh_each_iteration() {
 
 #[test]
 fn function_sees_consts_as_of_its_definition() {
-    // x was a plain variable when bump was defined, so bump may change its own copy.
-    let r = run("let x = 1;\nfn bump() int {\n  x = x + 1;\n  return x;\n}\nconst x = 5;\nprint(bump());\nprint(x);\n");
-    assert!(r.ok, "{}", r.stderr);
-    assert_eq!(lines(&r), vec!["2", "5"]);
+    // This test used to expect bump to change its own copy of x (printing 2, 5).
+    // Functions no longer take a snapshot of their environment: with the memory
+    // model's scope chain they resolve x when called, and by then x has been
+    // redeclared `const` in the same scope, so the assignment is rejected.
+    assert_fails_with(
+        "let x = 1;\nfn bump() int {\n  x = x + 1;\n  return x;\n}\nconst x = 5;\nprint(bump());\n",
+        &["cannot assign to constant 'x'"],
+    );
 }
 
 #[test]

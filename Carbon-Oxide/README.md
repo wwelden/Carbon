@@ -177,7 +177,11 @@ Builtins are curried: pass one argument per call, `pow(2)(8)`, or several at onc
   `isFunction`, `isNull`, `isObject`, `toInt`, `toFloat`, `toBool`
 - **Numbers**: `toBinary`, `toHex`, `toDecimal`; bitwise `&`, `|`, `^`, `~`, `<<`, `>>`
 - **Random**: `random()`, `randomInt(max)(0)`
-- **Pointers**: `&x`, `*p`, `nullptr`, pointer comparison
+- **Pointers**: `&x` points at the variable (or field), so `*p = v` changes it; `p == q`
+  compares identity, not values; `nullptr`. There is no pointer arithmetic: `p + 1` is
+  an error, since a pointer refers to one variable, not a block of memory.
+- **Objects** are shared by reference: `let b = a; b.setX(1)` changes `a`, and methods
+  can update fields by name (`total = total + v`) or through `this.total = v`.
 
 ```carbon
 print(map(x => x * 2)([1, 2, 3]));            // [2, 4, 6]
@@ -188,36 +192,24 @@ print(compose(x => x * 2)(x => x + 1)(5));    // 12
 
 ## Known issues
 
-These are broken or missing as of this writing. Several are being fixed in separate
-changes.
+These are broken or missing as of this writing.
 
-- **Recursion**: a named function can't call itself (`Variable 'factorial' is not defined`).
-- **`if` statements and `while`**: `if c { return 1; }` and `if c { print(x); }` don't
-  parse as statements, and the `while` keyword isn't accepted. Use `for cond { }` and
-  `if ... else` expressions.
-- **Return inside blocks**: `return` only ends a function when it is a top-level
-  statement of the body.
-- **Statement echo**: at the top level of a file, `x += 1;`, `x++;`, `a, b := f();` and
-  loops print their resulting value.
-- **Classes**: fields stay `null` after `new Point(3, 4)`, generated setters
-  (`setName`) don't persist, and inheritance through `extends` doesn't carry state.
-- **Mutating collection methods**: `push`, `add`, `put`, `prepend`, `enqueue` act on a
-  copy, so the variable doesn't change. `Stack.push` and `Map.get` are dispatched to the
-  ArrayList methods and fail.
+- **Constructor arguments**: fields stay `null` after `new Point(3, 4)` (use the
+  generated setters).
+- **Collection methods**: `Stack.push` and `Map.get` are dispatched to the ArrayList
+  methods and fail.
 - **Sets store strings**: `Set` keeps each element's string form, so `Set{1}` contains
   both `1` and `"1"`, and `Set<int>` annotations can't check element types.
 - **Map keys are strings** for the same reason.
-- **Pointers**: `*p = v` doesn't change the original variable, and `*(p + 1)` returns
-  the whole value rather than an element.
+- **Pointers**: `**p` lexes as the power operator (write `*(*p)`), and `int* p`
+  parameter types don't parse.
 - **Generics**: `fn id(T x) T` doesn't parse.
 - **Patterns**: rest patterns (`[head, ...rest]`) aren't supported, and a guard after
   a tuple pattern (`(x, y) if x == y => ...`) doesn't parse.
-- **`forEach`** returns without calling its function. **`sort`** with one argument
-  returns a function instead of a sorted array.
-- **Examples**: only `examples/01_basics.cb` runs to completion. The others stop with
-  a lexer or parser error on syntax the parser doesn't accept yet.
-- **Tests**: 2 tests in `tests/test_automatic_methods.rs` fail (class setters and
-  `init`).
+- **`sort`** with one argument returns a function instead of a sorted array.
+- **Examples**: `01`, `02`, `04` and `05` run to completion. The others stop on syntax
+  the language doesn't have: `Set[...]` (use `Set{...}`), a bare `tuple` type, `fn` as a
+  parameter type, and assignment to an index (`(*p)[0] = 99`).
 - **Reassignment types**: typed variables are checked only when declared.
 
 ## Directory Structure
