@@ -1,309 +1,241 @@
 # Carbon Language Syntax Guide
 
-This guide documents the correct syntax for Carbon language examples in this repository.
+This guide documents the syntax the Carbon-Oxide parser (`src/parser.rs`) accepts. The
+samples were run against the interpreter. For what is broken, see
+[Known issues](../README.md#known-issues).
 
 ## Basic Syntax Rules
 
-### 1. Semicolon Rules
-Carbon generally does not require semicolons at the end of statements, with one important exception:
+### 1. Semicolons
+Semicolons after statements are optional. The examples in this repository use them.
 
 ```carbon
-// ✅ Correct - No semicolons for statements
 let x = 42
-print("Hello")
-let result = if (x > 0) { "positive" } else { "non-positive" }
-
-// ❌ Incorrect - Don't add semicolons to statements
-let x = 42;
-print("Hello");
-
-// ✅ EXCEPTION: C-style for loops require semicolons as separators
-for i = 0; i < arr.len; i++ {
-    print(arr[i])
-}
-
-// ❌ Incorrect - Missing semicolons in C-style for loop
-for i = 0 i < arr.len i++ {
-    print(arr[i])
-}
+print(x)
+let y = 1;
+print(y);
 ```
 
 ### 2. Variable Declarations
-Carbon supports multiple variable declaration syntaxes:
 
 ```carbon
-// ✅ Correct - Typed variables (mutable)
-int x = 42
-string name = "Carbon"
-int[] arr = [1, 2, 3]
-bool flag = true
+// Typed declarations (checked when they run)
+int x = 42;
+string name = "Carbon";
+int[] arr = [1, 2, 3];
+bool flag = true;
+let int n = 7;            // typed, let form
 
-// ✅ Correct - Type inference with mutability
-var x = 42          // Inferred as int, mutable
-var name = "Carbon"  // Inferred as string, mutable
-var arr = [1, 2, 3] // Inferred as array, mutable
+// Inferred types (let and var behave the same: both are mutable)
+var count = 0;
+let label = "Carbon";
 
-// ✅ Correct - Type inference (immutable)
-let x = 42          // Inferred as int, immutable
-let name = "Carbon" // Inferred as string, immutable
+// Constants
+const limit = 100;
 
-// ✅ Correct - Typed constants (immutable)
-let int x = 42      // Explicitly typed constant
-let string name = "Carbon"  // Explicitly typed constant
-
-// ❌ Incorrect - These are not supported
-array arr = [1, 2, 3]  // Use int[] instead
+// Assignment and updates (the variable must already exist)
+count = 5;
+count += 1;               // +=, -=, *=, /=, %=
+count++;                  // ++, --
 ```
 
+- `int x = "a";` fails: `Type error: variable 'x' is declared as int but was given string`.
+- Assigning to, compound-assigning, incrementing or redeclaring a `const` fails:
+  `Runtime error: cannot assign to constant 'limit'`.
+- Typed declarations that start a statement accept `int`, `bool`, `string` and arrays of
+  them. Other types (`ArrayList<int>`, tuples, ...) can be used in function signatures.
+- `array arr = [1, 2, 3]` is not valid; use `int[]`.
+
 ### 3. Function Declarations
-Use the format `fn name(type param) returnType { ... }`:
+Go-style: the type comes before each parameter name and the return type follows the
+parameter list. There is no `->` arrow.
 
 ```carbon
-// ✅ Correct
 fn add(int x, int y) int {
-    return x + y
+    return x + y;
 }
 
 fn greet(string name) string {
-    return "Hello " + name
+    return "Hello " + name;
 }
 
-// ❌ Incorrect
-fn add(int x, int y) -> int {
-    return x + y
+// Multiple return values
+fn divmod(int a, int b) (int, int) {
+    return a / b, a % b;
 }
+q, r := divmod(17, 5);
 
-function add(x, y) {
-    return x + y
+// No return type
+fn show(int x) {
+    print(x);
 }
 ```
 
+Not valid:
+
+```text
+fn add(int x, int y) -> int { ... }    // no arrow
+fn add(x: int, y: int) int { ... }     // type goes before the name
+function add(x, y) { ... }
+```
+
+Parameter types, argument counts and return types are checked at runtime. A call keeps
+its argument list, so `f((1, 2))` passes one tuple and `f(1, 2)` passes two arguments.
+A function may return `err(...)` whatever its declared return type.
+
 ### 4. Lambda Functions
-Use arrow syntax for lambda functions:
+Lambdas take an expression body (no `{ }` block):
 
 ```carbon
-// ✅ Correct - Single parameter
-let double = x => x * 2
+let double = x => x * 2;
+let add = x => y => x + y;          // curried
+let add2 = (x, y) => x + y;         // multi-parameter, also curried
+let abs = x => if x >= 0 { x } else { -x };
 
-// ✅ Correct - Multiple expressions
-let abs = x => {
-    if (x >= 0) { x } else { -x }
-}
-
-// ✅ Correct - Curried functions
-let add = x => y => x + y
-
-// ✅ Correct - Multi-parameter lambdas (now supported!)
-let add = (x, y) => x + y
-let multiply = (a, b, c) => a * b * c
-
-// Multi-parameter lambdas work with higher-order functions
-let sum = fold((acc, x) => acc + x)(0)(numbers)
+print(add(1)(2));     // 3
+print(add2(1, 2));    // 3, same as add2(1)(2)
+print(fold((acc, x) => acc + x)(0)([1, 2, 3]));   // 6
 ```
 
 ### 5. Control Flow
-Standard C-style control flow without semicolons, except for C-style for loops:
 
 ```carbon
-// ✅ Correct - If statements
-if (condition) {
-    // do something
-} else {
-    // do something else
+let arr = [1, 2, 3];
+
+// For-in
+for item in arr {
+    print(item);
 }
 
-// ✅ Correct - For-in loops (no semicolons)
-for item in array {
-    print(item)
+// While-style for
+let i = 0;
+for i < 3 {
+    print(i);
+    i++;
 }
 
-// ✅ Correct - While-like for loops (no semicolons)
-for i < 10 {
-    print(i)
-    i++
-}
+// Do-while (parentheses required around the condition)
+let j = 0;
+do { j++; } while (j < 3);
 
-// ✅ Correct - C-style for loops (semicolons required)
-for i = 0; i < arr.len; i++ {
-    print(arr[i])
-}
+// If expressions (else is required) and the ternary operator
+let sign = if i > 0 { "positive" } else { "non-positive" };
+let size = i > 10 ? "big" : "small";
 ```
+
+Not supported yet: C-style `for i = 0; i < n; i++ { }`, the `while` keyword,
+and `if` blocks used as statements (`if c { print(x); }`).
 
 ### 6. Arrays and Data Structures
-JavaScript-style array syntax:
 
 ```carbon
-// ✅ Correct
-let numbers = [1, 2, 3, 4, 5]
-let mixed = ["hello", 42, true]
-let nested = [[1, 2], [3, 4]]
+let numbers = [1, 2, 3, 4, 5];
+let mixed = ["hello", 42, true];
+let nested = [[1, 2], [3, 4]];
+print(numbers.len);       // 5 (no parentheses)
 
-// Data structures
-let list = ArrayList[1, 2, 3]
-let set = Set{"apple", "banana"}
-let map = Map{"key": "value"}
+let list = ArrayList[1, 2, 3];
+let set = Set{"apple", "banana"};
+let map = Map{"key": "value"};
+let stack = Stack[1, 2];
+let queue = Queue[1, 2];
+let linked = LinkedList[1, 2];
 ```
 
+Index syntax (`arr[0]`) is not supported. Use pattern matching or `head`, `last`,
+`take` and `drop`.
+
 ### 7. String Operations
-Use built-in string functions:
 
 ```carbon
-// ✅ Correct
-let str = "Hello World"
-let upper = toUpperCase(str)
-let len = length(str)
-let sub = substring(str)(0)(5)
+let str = "Hello World";
+let upper = toUpperCase(str);
+let len = length(str);            // characters, same as str.len
+let sub = substring(str)(0)(5);   // "Hello"
+let parts = split("a,b")(",");    // ["a", "b"]: string first, then delimiter
 ```
 
 ### 8. Higher-Order Functions
-Use curried function style:
+Builtins are curried. Pass one argument per call, or several at once:
 
 ```carbon
-// ✅ Correct
-let numbers = [1, 2, 3, 4, 5]
-let doubled = map(x => x * 2)(numbers)
-let filtered = filter(x => x > 3)(numbers)
-let sum = fold(acc => x => acc + x)(0)(numbers)
+let numbers = [1, 2, 3, 4, 5];
+let doubled = map(x => x * 2)(numbers);
+let filtered = filter(x => x > 3)(numbers);
+let sum = fold(acc => x => acc + x)(0)(numbers);
+print(pow(2, 8));                  // 256.0, same as pow(2)(8)
 ```
 
 ### 9. Type Checking
-Use built-in type checking functions:
 
 ```carbon
-// ✅ Correct
-isNumber(42)        // true
-isString("hello")   // true
-isArray([1, 2, 3])  // true
-isBool(true)        // true
+print(isNumber(42));        // true
+print(isString("hello"));   // true
+print(isArray([1, 2, 3]));  // true
+print(isBool(true));        // true
+print(typeof(42));          // number
 ```
 
 ### 10. Comments
-Use C-style comments:
+Only line comments are supported:
 
 ```carbon
 // Single line comment
-
-/*
- * Multi-line comment
- */
+print(1); // trailing comment
 ```
+
+Block comments (`/* ... */`) are not supported.
 
 ## Standard Library Functions
 
 ### Math Functions
-- `abs(x)` - Absolute value
-- `floor(x)`, `ceil(x)`, `round(x)` - Rounding
-- `sqrt(x)`, `pow(base)(exp)` - Power functions
-- `sin(x)`, `cos(x)`, `tan(x)` - Trigonometric
-- `log(x)`, `log10(x)`, `exp(x)` - Logarithmic
+- `abs(x)`
+- `floor(x)`, `ceil(x)`, `round(x)`
+- `sqrt(x)`, `pow(base)(exp)`
+- `sin(x)`, `cos(x)`, `tan(x)`
+- `log(x)`, `log10(x)`, `exp(x)`
 
 ### String Functions
-- `length(str)` - String length
-- `toUpperCase(str)`, `toLowerCase(str)` - Case conversion
-- `trim(str)` - Remove whitespace
-- `split(delimiter)(str)` - Split string
-- `join(delimiter)(array)` - Join array to string
-- `substring(str)(start)(end)` - Extract substring
-- `indexOf(str)(search)` - Find substring
-- `replace(str)(old)(new)` - Replace substring
-- `startsWith(str)(prefix)`, `endsWith(str)(suffix)` - String tests
+- `length(str)`: length in characters
+- `toUpperCase(str)`, `toLowerCase(str)`
+- `trim(str)`
+- `split(str)(delimiter)`
+- `join(delimiter)(array)`
+- `substring(str)(start)(end)`
+- `indexOf(str)(search)`
+- `replace(str)(old)(new)`
+- `startsWith(str)(prefix)`, `endsWith(str)(suffix)`
 
 ### Array Functions
-- `empty()` - Create empty array
-- `concat(arr1)(arr2)` - Concatenate arrays
-- `includes(arr)(item)` - Check if array contains item
-- `slice(arr)(start)(end)` - Extract subarray
-- `flatten(nestedArr)` - Flatten nested arrays
-- `reverse(arr)` - Reverse array
-- `unique(arr)` - Remove duplicates
-- `take(n)(arr)` - Take first n elements
-- `drop(n)(arr)` - Drop first n elements
+- `empty(arr)`: whether the array is empty
+- `concat(arr1)(arr2)`
+- `includes(arr)(item)`
+- `slice(arr)(start)(end)`
+- `flatten(nestedArr)`
+- `reverse(arr)`
+- `unique(arr)`
+- `take(n)(arr)`, `drop(n)(arr)`
 
 ### Higher-Order Functions
-- `map(fn)(arr)` - Transform each element
-- `filter(fn)(arr)` - Filter elements
-- `fold(fn)(initial)(arr)` - Reduce array to single value
+- `map(fn)(arr)`
+- `filter(fn)(arr)`
+- `fold(fn)(initial)(arr)`
 
 ### Type Functions
 - `isNumber(x)`, `isString(x)`, `isBool(x)`, `isArray(x)`, `isNull(x)`, `isFunction(x)`
 - `toInt(x)`, `toFloat(x)`, `toBool(x)`, `toString(x)`
 
 ### Utility Functions
-- `random()` - Random float 0-1
-- `randomInt(max)` - Random integer 0 to max-1
-- `print(x)` - Print to console
-
-## File Organization
-
-Examples are organized into directories:
-
-- `basic_examples/` - Basic language features and simple examples
-- `stdlib_tests/` - Standard library function tests
-- `language_features/` - Advanced language features (patterns, loops, etc.)
-- `data_structures/` - Data structure examples
-- `higher_order_functions/` - Functional programming examples
-- `demos/` - Comprehensive demonstrations
+- `random()`: random float from 0 to 1
+- `randomInt(max)(0)`: random integer from 0 to max-1
+- `print(x)`
 
 ## Current Parser Limitations
 
-1. Function syntax with arrows `fn name() -> type` should be `fn name() type`
-2. `fn` function declarations appear to have parsing issues in current implementation
-3. Complex pattern matching may have limited support
-4. Some advanced type annotations may not be fully implemented
-
-## Recently Added Features ✅
-
-1. **Multi-parameter lambda functions** - `(x, y) => x + y` now fully supported
-2. **Variable type inference** - `var x = 42` for mutable variables with type inference
-3. **Immutable type inference** - `let x = 42` for immutable variables with type inference
-4. **Typed constants** - `let int x = 42` for explicitly typed immutable variables
-
-## Currently Working Syntax
-
-Based on testing with the current Carbon-Rust implementation:
-
-```carbon
-// ✅ Working - All variable declaration types
-int x = 42              // Typed mutable
-string name = "Carbon"  // Typed mutable
-int[] arr = [1, 2, 3]   // Typed array
-bool flag = true        // Typed boolean
-
-var x = 42             // Type inference mutable
-var name = "Carbon"    // Type inference mutable
-
-let x = 42             // Type inference immutable
-let name = "Carbon"    // Type inference immutable
-
-let int x = 42         // Typed immutable
-let string name = "Carbon"  // Typed immutable
-
-// ✅ Working - Lambda functions (all types)
-let single = x => x * 2
-let multi = (x, y) => x + y
-let complex = (a, b, c) => a * b * c
-
-// ✅ Working - Higher-order functions with lambdas
-let doubled = map(x => x * 2)(numbers)
-let sum = fold((acc, x) => acc + x)(0)(numbers)
-
-// ✅ Working - For loops (semicolons in C-style for loops)
-for item in arr {
-    print(item)
-}
-
-for i = 0; i < arr.len; i++ {
-    print(arr[i])  // Semicolons required here
-}
-
-// ✅ Working - Standard library functions
-print("Hello")
-toString(42)
-abs(-5)
-sqrt(16)
-
-// 🚧 Still may have issues
-// fn function declarations (parsing issues)
-```
-
-Always test examples with the current Carbon-Rust implementation to ensure compatibility.
+1. No C-style `for` loops, `while` keyword or `if` statements (use `for cond { }` and
+   `if ... else` expressions)
+2. No index syntax (`arr[i]`) and no tuple field access (`t.0`); destructure with `match`
+   or `a, b := t`
+3. No block-bodied lambdas (`x => { ... }`) and no block comments
+4. No rest patterns (`[head, ...rest]`) and no generic parameters (`fn id(T x) T`)
+5. Non-ASCII characters in source text are rejected by the lexer

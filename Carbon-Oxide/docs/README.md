@@ -1,32 +1,28 @@
 # Carbon Language Documentation
 
-This directory contains comprehensive documentation for the Carbon programming language.
+Documentation for Carbon-Oxide, the Rust implementation of Carbon.
 
 ## 📚 Available Documentation
 
-### Core Documentation
-- **[Language Status Report](CARBON_STATUS_REPORT.md)** - Complete overview of implemented features
-- **[Language Specification](CARBON_LANGUAGE_SPECIFICATION.md)** - Detailed specification of Carbon syntax and semantics
+- **[Syntax Guide](SYNTAX_GUIDE.md)** - The syntax the parser accepts, with runnable samples
+- **[Language Specification](CARBON_LANGUAGE_SPECIFICATION.md)** - Syntax, semantics and a grammar summary
+- **[Data Structures](DATA_STRUCTURES.md)** - ArrayList, Set, Map, Stack, Queue, LinkedList
+- **[Status Report](CARBON_STATUS_REPORT.md)** - What works, what is broken, what is missing
 
 ## 🚀 Quick Links
 
-### For Users
 - **[Getting Started](../README.md#quick-start)** - Build and run Carbon
-- **[Examples](../examples/)** - Sample Carbon programs
-- **[Language Features](CARBON_STATUS_REPORT.md#working-features)** - What works in Carbon
-
-### For Developers
-- **[Implementation Details](CARBON_STATUS_REPORT.md#implementation)** - Rust architecture overview
-- **[Contributing](../README.md#contributing)** - How to contribute to Carbon
-- **[Development Workflow](../README.md#development-workflow)** - Build and test instructions
+- **[Known Issues](../README.md#known-issues)** - Features that are currently broken
+- **[Examples](../examples/)** - Sample Carbon programs (most don't run yet; see Known Issues)
+- **[Implementation](../README.md#implementation)** - Rust architecture overview
 
 ## 🎯 Carbon Overview
 
-Carbon is a modern programming language that combines syntax from multiple languages:
-- **Go**: Clean control flow syntax
-- **JavaScript**: Dynamic typing and arrow functions
-- **Rust**: Pattern matching
-- **Haskell**: Pattern matching semantics
-- **C/Java**: Familiar operators and structure
+Carbon combines syntax from multiple languages:
+- **Go**: `for` loops without parentheses, `fn name(int a) int` signatures, multiple returns
+- **JavaScript**: Dynamic typing, arrow functions, `let`/`const`
+- **Rust**: `match` with guards and ranges
+- **Haskell**: Destructuring patterns and curried functions
+- **C/Java**: Familiar operators
 
-**Implementation**: Written in Rust with hand-crafted lexer and recursive descent parser.
+**Implementation**: Written in Rust, with a hand-written lexer and a recursive descent parser.

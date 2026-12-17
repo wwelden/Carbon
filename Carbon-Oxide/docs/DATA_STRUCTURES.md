@@ -1,6 +1,17 @@
 # Carbon Data Structures
 
-Carbon provides a comprehensive set of built-in data structures that support modern programming patterns. All data structures are strongly typed and provide efficient operations for common use cases.
+Carbon has built-in collection types with literal syntax and methods. Collections can
+hold mixed types; element types are only checked when a collection is passed to a
+function parameter with a declared type such as `ArrayList<int>`.
+
+> **Current limitations** (see [Known issues](../README.md#known-issues)):
+> - Mutating methods (`push`, `pop`, `add`, `remove`, `put`, `enqueue`, `dequeue`,
+>   `prepend`, `set`) act on a copy: they return a result, but the variable keeps its
+>   old contents.
+> - `Stack.push`, `Stack.pop` and `Map.get` are dispatched to the ArrayList methods
+>   and fail with a type error.
+> - Sets and Map keys store each value's string form, so `1` and `"1"` are the same
+>   element or key.
 
 ## Overview
 
@@ -10,7 +21,7 @@ Carbon includes the following data structures:
 - **Map** - Key-value dictionary/hash table
 - **Stack** - LIFO (Last In, First Out) data structure
 - **Queue** - FIFO (First In, First Out) data structure
-- **LinkedList** - Doubly-linked list for efficient insertion/deletion
+- **LinkedList** - Singly linked list
 
 ## ArrayList
 
@@ -45,6 +56,9 @@ Unordered collection that automatically removes duplicates.
 let set = Set{element1, element2, element3};
 ```
 
+Elements are stored as strings, so `Set{1}.contains("1")` is `true` and a `Set<int>`
+parameter annotation can't check element types.
+
 ### Methods
 - `size()` - Returns the number of unique elements
 - `isEmpty()` - Returns true if the set is empty
@@ -68,11 +82,13 @@ Key-value dictionary for associative data storage.
 let map = Map{key1: value1, key2: value2};
 ```
 
+Keys are stored as strings.
+
 ### Methods
 - `size()` - Returns the number of key-value pairs
 - `isEmpty()` - Returns true if the map is empty
 - `containsKey(key)` - Returns true if key exists
-- `get(key)` - Returns value for key
+- `get(key)` - Returns value for key (currently broken: dispatched to `ArrayList.get`)
 - `put(key, value)` - Sets key-value pair (mutating)
 
 ### Example
@@ -94,8 +110,8 @@ let stack = Stack[element1, element2, element3];
 ### Methods
 - `size()` - Returns the number of elements
 - `isEmpty()` - Returns true if the stack is empty
-- `push(element)` - Adds element to top (mutating)
-- `pop()` - Removes and returns top element (mutating)
+- `push(element)` - Adds element to top (currently broken: dispatched to `ArrayList.push`)
+- `pop()` - Removes and returns top element (currently broken: dispatched to `ArrayList.pop`)
 - `peek()` - Returns top element without removing
 
 ### Example
@@ -130,7 +146,7 @@ print(queue.isEmpty()); // false
 
 ## LinkedList
 
-Doubly-linked list for efficient insertion and deletion operations.
+Singly linked list with insertion at the head.
 
 ### Syntax
 ```carbon
@@ -150,9 +166,9 @@ print(list.size()); // 3
 print(list.isEmpty()); // false
 ```
 
-## Type Safety
+## Mixed Types
 
-All data structures in Carbon are type-safe and can hold mixed types:
+Collections can hold values of different types:
 
 ```carbon
 // Mixed type ArrayList
@@ -174,9 +190,12 @@ let mixedMap = Map{"name": "Alice", "age": 30, "active": true};
 | Map           | O(1)   | O(1)   | O(1)      | O(1)     |
 | Stack         | O(1)   | O(n)   | O(1)      | O(1)     |
 | Queue         | O(1)   | O(n)   | O(1)      | O(1)     |
-| LinkedList    | O(n)   | O(n)   | O(1)      | O(1)     |
+| LinkedList    | O(n)   | O(n)   | O(1)**    | O(n)     |
 
-*Amortized time complexity
+*Amortized time complexity. **At the head (`prepend`).
+
+These are the costs of the underlying Rust collections. Every read of a variable
+currently copies the whole collection, so real costs are higher.
 
 ## Best Practices
 
@@ -186,13 +205,15 @@ let mixedMap = Map{"name": "Alice", "age": 30, "active": true};
    - Use `Map` for key-value associations
    - Use `Stack` for LIFO operations (undo functionality, parsing)
    - Use `Queue` for FIFO operations (task processing, BFS)
-   - Use `LinkedList` for frequent insertions/deletions
+   - Use `LinkedList` for frequent insertions at the front
 
 2. **Memory efficiency**: Consider the memory overhead of each structure
-3. **Immutability**: Most operations return new values; use mutating methods sparingly
-4. **Type consistency**: While mixed types are supported, consistent typing improves performance
+3. **Type consistency**: Mixed types are allowed, but sets and map keys compare by string form
 
 ## Common Patterns
+
+These show the intended use. They depend on mutating methods, so they don't work yet:
+the task queue loop below never ends because `dequeue()` doesn't shrink `tasks`.
 
 ### Task Queue Processing
 ```carbon

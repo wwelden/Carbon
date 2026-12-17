@@ -1,13 +1,17 @@
 # Carbon Language Implementation Status Report
 
 ## Overview
-Carbon is a modern programming language that combines syntax from Go, JavaScript, Rust, Haskell, C#, Java, and C. This document details the current implementation status of the Rust-based interpreter.
+Carbon is a modern programming language that combines syntax from Go, JavaScript, Rust, Haskell, C#, Java, and C. This document details the current implementation status of the Rust-based interpreter (Carbon-Oxide).
+
+**Status: experimental.** The features under "Working Features" were checked against the
+interpreter. Many other features parse but are broken; see "Known Broken" below and
+[Known issues](../README.md#known-issues).
 
 ## 🛠️ Implementation Architecture
 
 **Language**: Rust
-**Parser**: Hand-written recursive descent parser (zero conflicts)
-**Lexer**: Custom tokenizer with comprehensive operator support
+**Parser**: Hand-written recursive descent parser
+**Lexer**: Hand-written tokenizer (ASCII source only)
 **Evaluator**: Tree-walking interpreter with environment-based scoping
 **Build System**: Cargo (Rust's package manager)
 
@@ -18,7 +22,7 @@ Carbon is a modern programming language that combines syntax from Go, JavaScript
 - **`src/evaluator.rs`** - Expression evaluation and execution
 - **`src/ast.rs`** - Abstract syntax tree definitions
 - **`src/value.rs`** - Runtime value system
-- **`src/error.rs`** - Comprehensive error handling
+- **`src/error.rs`** - Error types
 
 ## ✅ Working Features
 
@@ -69,9 +73,10 @@ Carbon is a modern programming language that combines syntax from Go, JavaScript
 - **Logical NOT**: `!true` → `false`
 
 ### Variable Declaration
-- **Let declarations**: `let x = 42;`
-- **Const declarations**: `const y = 10;`
-- **Type inference**: Variables automatically get correct types
+- **Let/var declarations**: `let x = 42;`, `var x = 42;` (both mutable)
+- **Const declarations**: `const y = 10;` (reassignment, `+=`, `++`, `--` and redeclaration are runtime errors)
+- **Typed declarations**: `int x = 42;`, `let int x = 42;`, `int[] xs = [1, 2];` (checked at runtime)
+- **Assignment**: `x = 5;` (the variable must already exist)
 
 ### Control Flow
 - **If expressions**: `if x > y { "greater" } else { "lesser" }`
@@ -90,12 +95,17 @@ Carbon is a modern programming language that combines syntax from Go, JavaScript
 
 ### Functions
 - **Arrow functions**: `let double = x => x * 2;`
+- **Multi-parameter arrow functions**: `(x, y) => x + y`, callable as `f(1, 2)` or `f(1)(2)`
 - **Function application**: `double(21)` → `42`
 - **Higher-order functions**: `let apply = f => x => f(x);`
+- **Function declarations**: `fn add(int a, int b) int { return a + b; }`
+- **Multiple return types**: `fn divmod(int a, int b) (int, int) { return a / b, a % b; }`
+- **Runtime type checks**: parameter types, argument counts and declared return types
 
 ### Loops
 - **For-in loops**: `for item in array { print(item); }`
-- **Array iteration**: Works with any array expression
+- **While-style loops**: `for condition { ... }`
+- **Do-while**: `do { ... } while (condition);`
 
 ### Array Operations
 - **Array length**: `[1, 2, 3].len` → `3`
@@ -116,7 +126,7 @@ Carbon is a modern programming language that combines syntax from Go, JavaScript
 ### Go-Style Error Handling
 - **Error creation**: `err("something went wrong")`
 - **Error checking**: `isErr(value)` → boolean
-- **Explicit error handling**: `if (isErr(result)) { ... } else { ... }`
+- **Explicit error handling**: `if isErr(result) { "failed" } else { "ok" }` (as an expression)
 - **Tuples for multiple returns**: `(result, error)` pattern
 
 ### Tuples
@@ -124,28 +134,25 @@ Carbon is a modern programming language that combines syntax from Go, JavaScript
 - **Multiple value returns**: Functions can return tuples
 - **Pattern matching**: Tuples work with pattern matching
 
-## 🚧 In Development
+## ❌ Known Broken
 
-### Advanced Function Features
-- **Multi-parameter arrow functions**: `(x, y) => x + y`
-- **Complex arrow function bodies**: `x => { let y = x * 2; y + 1; }`
-- **Function declarations**: `fn add(x, y) { x + y }`
+- **Recursion**: a named function can't call itself
+- **`if` statements and `while`**: `if c { ... }` used as a statement and the `while` keyword don't parse
+- **Return inside blocks**: `return` only ends a function at the top level of its body
+- **Classes**: `class`, `new` and method calls parse, but fields stay `null`, setters don't persist and inheritance doesn't carry state
+- **Mutating collection methods**: `push`, `add`, `put`, `enqueue`, ... don't update the variable
+- **Pointers**: `*p = v` doesn't modify the original variable
+- **Generics**: `fn id(T x) T` doesn't parse
+- **Examples**: 9 of the 10 programs in `examples/` stop with a lexer or parser error
 
-### Object-Oriented Programming
-- **Class declarations**: `class Counter { ... }`
-- **Object instantiation**: `new Counter(10)`
-- **Method calls**: `obj.method(args)`
-- **Field access**: `obj.field`
+## 🚧 Not Implemented
 
-### Advanced Control Flow
-- **While loops**: `while (condition) { ... }`
-- **For loops with ranges**: `for i in 0..10 { ... }`
-- **Break and continue**: Loop control statements
-
-### Enhanced Pattern Matching
-- **Pattern guards**: `match x { y if y > 10 => "big", _ => "small" }`
-- **Nested patterns**: More complex destructuring
+- **Block-bodied arrow functions**: `x => { let y = x * 2; y + 1; }`
+- **For loops with ranges**: `for i in 0..10 { ... }` (use `for i in range(0)(10)`)
+- **Break and continue**
 - **Or patterns**: `match x { 1 | 2 | 3 => "small", _ => "other" }`
+- **Rest patterns**: `[head, ...rest]`
+- **Index syntax**: `arr[0]`
 
 ## 🎯 Language Design Philosophy
 
@@ -154,10 +161,11 @@ Carbon successfully combines the best features from multiple programming languag
 ### From Go
 - ✅ Clean `if` syntax without parentheses: `if condition { ... } else { ... }`
 - ✅ For-in loops: `for item in array { ... }`
-- 🚧 Function syntax: `fn name(params) { ... }`
+- ✅ Function syntax: `fn name(type param) returnType { ... }`
+- ✅ Multiple return values: `q, r := divmod(17, 5);`
 
 ### From JavaScript
-- ✅ Dynamic typing with type inference
+- ✅ Dynamic typing, with optional type annotations checked at runtime
 - ✅ Arrow functions: `x => x + 1`
 - ✅ Ternary operator: `condition ? true : false`
 - ✅ Let/const declarations: `let x = 42;`
@@ -165,7 +173,7 @@ Carbon successfully combines the best features from multiple programming languag
 ### From Rust
 - ✅ Pattern matching syntax: `match value { pattern => result }`
 - ✅ Memory-safe implementation (thanks to Rust)
-- 🚧 Advanced pattern features
+- ✅ Pattern guards and ranges: `x if x > 10 => ...`, `1..9 => ...`
 
 ### From Haskell
 - ✅ Pattern matching semantics: destructuring, variable binding
@@ -176,40 +184,20 @@ Carbon successfully combines the best features from multiple programming languag
 - ✅ Familiar operators: `+`, `-`, `*`, `/`, `%`, `**`
 - ✅ Comparison operators: `==`, `!=`, `>`, `<`, `>=`, `<=`
 - ✅ Boolean operators: `&&`, `||`, `!`
-- 🚧 Object-oriented programming
-
-## 📊 Implementation Quality
-
-### Parser Excellence
-- **Zero conflicts**: Hand-written recursive descent parser
-- **Clear error messages**: Helpful debugging information
-- **Fast parsing**: Efficient single-pass parsing
-- **Extensible**: Easy to add new syntax features
-
-### Memory Safety
-- **Rust guarantees**: No buffer overflows, use-after-free, or memory leaks
-- **Safe value system**: All runtime values are memory-safe
-- **Error handling**: Comprehensive error propagation
-
-### Performance
-- **Fast compilation**: Rust compiles quickly with optimizations
-- **Efficient evaluation**: Tree-walking interpreter with good performance
-- **Small binary size**: Compact executable output
+- ❌ Object-oriented programming (parses, but objects don't keep state)
 
 ## 🧪 Testing and Examples
 
-### Comprehensive Examples
-- **`examples/demo.cb`** - General language features showcase
-- **`examples/pattern_matching.cb`** - Pattern matching demonstrations
-- **`examples/comprehensive_demo_simple.cb`** - All working features
-- **`examples/error_handling.cb`** - Go-style error handling examples
+### Tests
+`cargo test` runs the unit tests (lexer, AST, values, errors, evaluator) and
+`tests/test_semantics.rs`, which runs the `carbon` binary on small programs and checks
+their output and errors (assignment, `const`, type annotations, argument lists, string
+length). Coverage is partial. 2 tests in `tests/test_automatic_methods.rs` fail
+(class setters and `init`).
 
-### Test Coverage
-- **Basic operations**: Arithmetic, comparison, boolean logic
-- **Control flow**: If statements, loops, pattern matching
-- **Functions**: Arrow functions, higher-order functions
-- **Data types**: All primitive and compound types
-- **Error handling**: Error creation, checking, and propagation
+### Examples
+`examples/01_basics.cb` through `examples/10_comprehensive_demo.cb`. Only
+`01_basics.cb` currently runs to completion.
 
 ## 🔧 Build and Usage
 
@@ -225,7 +213,7 @@ cargo build --release
 cargo run
 
 # Run a Carbon file
-cargo run examples/demo.cb
+cargo run examples/01_basics.cb
 ```
 
 ### REPL Usage
@@ -238,22 +226,22 @@ cargo run
 > x + 1;
 43
 > match x { 42 => "answer", _ => "other" };
-"answer"
+answer
 ```
 
 ## 🏆 Current Status Summary
 
-Carbon is a **fully functional programming language** with:
+Carbon-Oxide is an **experimental interpreter**. These work:
 
-✅ **Complete basic language features** - variables, operators, control flow
-✅ **Advanced pattern matching** - Haskell-inspired with modern syntax
-✅ **Functional programming** - arrow functions and higher-order functions
+✅ **Basic language features** - variables, `const`, operators, loops, if expressions
+✅ **Functions** - declarations with runtime-checked types, lambdas, currying, multiple returns
+✅ **Pattern matching** - literals, variables, arrays, tuples, guards, ranges
+✅ **Functional programming** - higher-order builtins (`map`, `filter`, `fold`, `compose`, ...)
 ✅ **Go-style error handling** - explicit error values and checking
-✅ **Memory safety** - implemented in Rust
-✅ **Zero parser conflicts** - clean, hand-written parser
-✅ **Comprehensive examples** - working demonstrations of all features
-✅ **Interactive REPL** - immediate feedback and testing
+✅ **Interactive REPL**
 
-The implementation successfully demonstrates Carbon's core philosophy of combining the best syntax elements from multiple programming languages into a cohesive, modern language that's both powerful and approachable.
+Recursion, `if` statements, classes, mutating collection methods and most of the
+example programs are broken; see "Known Broken" above.
 
-**Next Priority**: Enhanced arrow functions and object-oriented programming features.
+**Next Priority**: recursion and statement-level control flow, then classes and
+collection mutation.

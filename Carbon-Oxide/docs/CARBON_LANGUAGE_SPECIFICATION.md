@@ -29,7 +29,11 @@ Carbon is a modern programming language that combines syntax elements from multi
 - Memory safety through Rust implementation
 - Powerful pattern matching capabilities
 - Clean, readable code structure
-- Zero parser conflicts
+
+**Implementation status:** this document describes the language as implemented by
+Carbon-Oxide (`src/parser.rs`, `src/evaluator.rs`). Some features are broken at the
+moment (recursion, `if` statements, classes, mutating collection methods); see
+[Known issues](../README.md#known-issues).
 
 ## Lexical Structure
 
@@ -42,7 +46,8 @@ let x = 42; // Comment at end of line
 
 ### Keywords
 ```
-let, const, if, else, match, for, in, true, false, null, typeof, toString, print, err, isErr
+let, var, const, fn, return, if, else, match, for, in, do, while, class, extends, new, this,
+true, false, null, typeof, toString, print, err, isErr, int, bool, string
 ```
 
 ### Mathematical Constants
@@ -51,13 +56,16 @@ PI, E, PHI, AVOGADRO
 ```
 
 ### Identifiers
-- Start with letter or underscore
+- Start with a lowercase letter
 - Followed by letters, digits, or underscores
 - Case-sensitive
+- Names that start with an uppercase letter are class names and can't be used as
+  variables (`let Foo = 1;` and `const MAX = 1;` are parse errors). `_` alone is the
+  wildcard pattern.
 
 ```carbon
 let validName = 42;
-let _underscore = true;
+let snake_case = true;
 let camelCase = "string";
 ```
 
@@ -231,13 +239,45 @@ let isActive = true;     // Boolean variable
 let items = [1, 2, 3];   // Array variable
 ```
 
+`var` is the same as `let`. Both declare a mutable variable.
+
+### Assignment
+
+```carbon
+let count = 0;
+count = 5;               // the variable must already exist
+count += 1;              // +=, -=, *=, /=, %=
+count++;                 // ++, --
+```
+
+Assigning to a name that was never declared is an error (`Variable 'y' is not defined`).
+
 ### Constant Declaration
 
 ```carbon
-const PI = 3.14159;      // Mathematical constant
-const VERSION = "1.0";   // String constant
-const MAX_SIZE = 100;    // Numeric constant
+const tau = 6.28318;     // Mathematical constant
+const version = "1.0";   // String constant
+const maxSize = 100;     // Numeric constant
 ```
+
+A constant can't be reassigned, compound-assigned, incremented, decremented,
+redeclared, or used as a `for` loop or `a, b :=` target. Any of these is a runtime
+error: `cannot assign to constant 'maxSize'`. A function parameter with the same name
+shadows the constant inside that function.
+
+### Typed Declarations
+
+```carbon
+int n = 42;
+string label = "Carbon";
+bool ready = true;
+int[] xs = [1, 2, 3];
+let int m = 7;
+```
+
+The value is checked when the declaration runs: `int n = "a";` fails with
+`Type error: variable 'n' is declared as int but was given string`. Later assignments
+are not checked. An error value from `err(...)` is accepted for any declared type.
 
 ### Type Inference
 
@@ -301,10 +341,10 @@ let category = if x > 100 {
 } else {
     if x > 10 { "medium" } else { "small" }
 };
-
-// If without else (returns null if condition false)
-let check = if valid { "ok" };
 ```
+
+`else` is required. `if` blocks used as statements (`if c { print(x); }`) don't parse
+yet; use an `if` expression or the ternary operator.
 
 ### Ternary Expressions
 
@@ -424,11 +464,58 @@ let square = n => n * n;
 double(21);     // Returns 42
 square(5);      // Returns 25
 
+// Multiple parameters (curried: add(1, 2) is add(1)(2))
+let add = (x, y) => x + y;
+add(1, 2);      // Returns 3
+
 // Higher-order functions
 let apply = f => x => f(x);
 let addOne = y => y + 1;
 apply(addOne)(5);  // Returns 6
 ```
+
+### Function Declarations
+
+Declarations use Go-style signatures: the type comes before each parameter name, and
+the return type follows the parameter list. Multiple return types are written as a
+parenthesized list.
+
+```carbon
+fn add(int a, int b) int {
+    return a + b;
+}
+
+fn divmod(int a, int b) (int, int) {
+    return a / b, a % b;
+}
+
+fn greet(string name) {          // no return type
+    print("Hello " + name);
+}
+
+add(2, 3);                       // Returns 5
+q, r := divmod(17, 5);           // q = 3, r = 2
+```
+
+Supported parameter and return types: `int`, `bool`, `string`, `T[]`, tuples
+`(int, string)`, `ArrayList<T>`, `Set<T>`, `Map<K, V>`, `Stack<T>`, `Queue<T>`,
+`LinkedList<T>` and pointers `*T`.
+
+### Calls and Type Checking
+
+A call passes its arguments as a list. `f(1, 2)` passes two arguments and `f((1, 2))`
+passes one tuple. For declared functions:
+
+- the argument count must match: `Arity mismatch: expected 2 arguments, got 3`
+- each argument must match its parameter type:
+  `Type error: parameter 'a' expects int but got string`
+- the result must match the declared return type:
+  `Type error: function declared to return string but returned int`.
+  An error value from `err(...)` is accepted for any return type.
+
+Element types are checked for arrays, tuples, `ArrayList`, `Stack`, `Queue`,
+`LinkedList` and `Map` values. Set elements and map keys are stored as strings, so
+they aren't checked. Lambdas and builtins are curried and untyped: `f(a, b)` is `f(a)(b)`.
 
 ### Function Composition
 
@@ -457,24 +544,20 @@ let divisionError = err("division by zero");
 ```carbon
 let result = someOperation();
 
-if (isErr(result)) {
-    print("Error occurred");
-} else {
-    print("Success: " + toString(result));
-}
+let message = if isErr(result) { "Error occurred" } else { "Success: " + toString(result) };
+print(message);
 ```
 
 ### Error Patterns
 
 ```carbon
 // Function that may return error
-let divide = x => y => {
-    if (y == 0) {
-        err("division by zero")
-    } else {
-        x / y
-    }
-};
+let divide = x => y => if y == 0 { err("division by zero") } else { x / y };
+
+// Declared functions may return err(...) whatever their return type
+fn safeDivide(int a, int b) int {
+    return b == 0 ? err("division by zero") : a / b;
+}
 
 let result = divide(10)(2);  // Returns 5
 let error = divide(10)(0);   // Returns error
@@ -487,20 +570,10 @@ isErr(error);   // true
 
 ```carbon
 // Return (result, error) tuple
-let operation = x => {
-    if (x < 0) {
-        (null, err("negative number"))
-    } else {
-        (x * 2, null)
-    }
-};
+let operation = x => if x < 0 { (null, err("negative number")) } else { (x * 2, null) };
 
-let (value, error) = operation(42);
-if (isErr(error)) {
-    print("Error: " + toString(error));
-} else {
-    print("Result: " + toString(value));
-}
+value, error := operation(42);
+print(if isErr(error) { "Error: " + toString(error) } else { "Result: " + toString(value) });
 ```
 
 ## Built-in Functions
@@ -597,47 +670,29 @@ print(processArray([1, 2, 3]));  // "multiple elements"
 ### Functional Programming
 
 ```carbon
-// Higher-order functions
-let map = func => arr => {
-    let result = [];
-    for item in arr {
-        // Note: array building not yet implemented
-        // This is conceptual
-    }
-    result
-};
-
+// Built-in higher-order functions are curried
 let double = x => x * 2;
 let numbers = [1, 2, 3, 4, 5];
 
-// Conceptual: map(double)(numbers) would return [2, 4, 6, 8, 10]
+print(map(double)(numbers));                  // [2, 4, 6, 8, 10]
+print(filter(x => x > 2)(numbers));           // [3, 4, 5]
+print(fold((acc, x) => acc + x)(0)(numbers)); // 15
 ```
 
 ### Error Handling Example
 
 ```carbon
-let safeDivide = x => y => {
-    if (y == 0) {
-        err("Cannot divide by zero")
-    } else {
-        x / y
-    }
-};
-
-let result1 = safeDivide(10)(2);
-let result2 = safeDivide(10)(0);
-
-if (isErr(result1)) {
-    print("Error in result1");
-} else {
-    print("Result1: " + toString(result1));  // "Result1: 5"
+fn safeDivide(int x, int y) int {
+    return y == 0 ? err("Cannot divide by zero") : x / y;
 }
 
-if (isErr(result2)) {
-    print("Error in result2: " + toString(result2));  // "Error in result2: Cannot divide by zero"
-} else {
-    print("Result2: " + toString(result2));
-}
+let result1 = safeDivide(10, 2);
+let result2 = safeDivide(10, 0);
+
+print(if isErr(result1) { "Error in result1" } else { "Result1: " + toString(result1) });
+// Result1: 5
+print(if isErr(result2) { "Error in result2: " + toString(result2) } else { "Result2: " + toString(result2) });
+// Error in result2: Error: Cannot divide by zero
 ```
 
 ### Complex Pattern Matching
@@ -647,7 +702,7 @@ let analyzeData = data => match data {
     null => "no data",
     [] => "empty list",
     [x] => "single item: " + toString(x),
-    [first, rest] => "first: " + toString(first) + ", has more",
+    [first, second] => "first: " + toString(first) + ", has more",
     x if typeof(x) == "number" => "single number: " + toString(x),
     x if typeof(x) == "string" => "text: " + x,
     _ => "unknown data type"
@@ -656,7 +711,8 @@ let analyzeData = data => match data {
 print(analyzeData(null));        // "no data"
 print(analyzeData([]));          // "empty list"
 print(analyzeData([42]));        // "single item: 42"
-print(analyzeData([1, 2, 3]));   // "first: 1, has more"
+print(analyzeData([1, 2]));      // "first: 1, has more"
+print(analyzeData([1, 2, 3]));   // "unknown data type" (array patterns match exact lengths)
 print(analyzeData(42));          // "single number: 42"
 print(analyzeData("hello"));     // "text: hello"
 ```
@@ -666,10 +722,25 @@ print(analyzeData("hello"));     // "text: hello"
 ```
 Program     := Statement*
 
-Statement   := VarDecl | ConstDecl | Expression ";"
+Statement   := VarDecl | ConstDecl | TypedDecl | Assign | MultiAssign | FnDecl
+             | ForStmt | DoWhile | Return | ClassDecl | Expression ";"
 
-VarDecl     := "let" IDENTIFIER "=" Expression ";"
+VarDecl     := ("let" | "var") IDENTIFIER "=" Expression ";"
 ConstDecl   := "const" IDENTIFIER "=" Expression ";"
+TypedDecl   := "let"? Type IDENTIFIER "=" Expression ";"
+Assign      := IDENTIFIER ("=" | "+=" | "-=" | "*=" | "/=" | "%=") Expression ";"
+             | IDENTIFIER ("++" | "--") ";"
+MultiAssign := "let"? IDENTIFIER ("," IDENTIFIER)+ ":=" Expression ";"
+FnDecl      := "fn" IDENTIFIER "(" (Param ("," Param)*)? ")" ReturnType? "{" Statement* "}"
+Param       := Type IDENTIFIER
+ReturnType  := Type | "(" Type ("," Type)* ")"
+Type        := ("int" | "bool" | "string" | "(" Type ("," Type)* ")" | "*" Type
+             | ("ArrayList" | "Set" | "Stack" | "Queue" | "LinkedList") "<" Type ">"
+             | "Map" "<" Type "," Type ">") ("[" "]")?
+Return      := "return" Expression ("," Expression)* ";"
+ForStmt     := "for" IDENTIFIER "in" Expression "{" Statement* "}"
+             | "for" Expression "{" Statement* "}"
+DoWhile     := "do" "{" Statement* "}" "while" "(" Expression ")" ";"
 
 Expression  := Ternary
 
@@ -691,7 +762,7 @@ Exponent    := Unary ("**" Unary)*
 
 Unary       := ("!" | "-") Unary | Postfix
 
-Postfix     := Primary ("++" | "--" | "." IDENTIFIER)*
+Postfix     := Primary ("(" (Expression ("," Expression)*)? ")" | "." IDENTIFIER Args?)*
 
 Primary     := NUMBER | STRING | BOOLEAN | "null" | IDENTIFIER
              | "(" Expression ")"
@@ -699,15 +770,16 @@ Primary     := NUMBER | STRING | BOOLEAN | "null" | IDENTIFIER
              | "(" (Expression ("," Expression)*)? ")"
              | IfExpr | MatchExpr | ForExpr | ArrowFunc
 
-IfExpr      := "if" Expression "{" Expression "}" ("else" "{" Expression "}")?
+IfExpr      := "if" Expression "{" Expression "}" "else" "{" Expression "}"
 
 MatchExpr   := "match" Expression "{" (Pattern "=>" Expression ("," Pattern "=>" Expression)*)? "}"
 
-Pattern     := Literal | IDENTIFIER | "[" (Pattern ("," Pattern)*)? "]" | "_"
+Pattern     := BasePattern ("if" Expression)?
+BasePattern := Literal | IDENTIFIER | "_" | INT ".." INT
+             | "[" (Pattern ("," Pattern)*)? "]" | "(" Pattern ("," Pattern)+ ")"
 
-ForExpr     := "for" IDENTIFIER "in" Expression "{" Statement* "}"
-
-ArrowFunc   := IDENTIFIER "=>" Expression
+ArrowFunc   := IDENTIFIER "=>" Expression | "(" IDENTIFIER ("," IDENTIFIER)* ")" "=>" Expression
 ```
 
-This specification defines the complete Carbon language as currently implemented, providing developers with a comprehensive guide to syntax, semantics, and capabilities.
+This grammar summarizes the parser in `src/parser.rs`. Class declarations, data
+structure literals and pointer operators are omitted.
