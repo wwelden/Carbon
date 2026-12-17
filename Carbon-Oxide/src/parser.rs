@@ -70,7 +70,7 @@ impl Parser {
                         self.advance();
                         let expr = self.expression()?;
                         self.consume_semicolon()?;
-                        Ok(Statement::ExprStmt(Expr::BOpExpr(BOp::EqOp, Box::new(Expr::VarExpr(name)), Box::new(expr))))
+                        Ok(Statement::AssignStmt(name, expr))
                     }
                     Token::Comma => {
                         // Check for multiple assignment: a, b, c := function_call()
@@ -586,15 +586,9 @@ impl Parser {
 
                 self.consume(&Token::RightParen)?;
 
-                // For now, we'll create a tuple for multiple arguments
-                if args.len() == 1 {
-                    expr = Expr::ApplyExpr(Box::new(expr), Box::new(args[0].clone()));
-                } else if args.is_empty() {
-                    expr = Expr::ApplyExpr(Box::new(expr), Box::new(Expr::NullExpr));
-                } else {
-                    // Multiple arguments - create a tuple
-                    expr = Expr::ApplyExpr(Box::new(expr), Box::new(Expr::TupleExpr(args)));
-                }
+                // Keep the argument list as written, so f((1, 2)) passes one tuple
+                // and f(1, 2) passes two arguments.
+                expr = Expr::ApplyExpr(Box::new(expr), args);
             } else if self.match_token(&Token::Dot) {
                 let method_name = self.consume_identifier()?;
                 if method_name == "len" {
@@ -1001,6 +995,20 @@ impl Parser {
                 } else {
                     return Err(self.error(&format!("Unknown type: {}", name)));
                 }
+            }
+            Token::LeftParen => {
+                // Tuple type: (int, string)
+                let mut types = Vec::new();
+                if !self.check(&Token::RightParen) {
+                    loop {
+                        types.push(self.parse_type()?);
+                        if !self.match_token(&Token::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.consume(&Token::RightParen)?;
+                Type::TupleType(types)
             }
             Token::Multiply => {
                 // Pointer type (*T)
