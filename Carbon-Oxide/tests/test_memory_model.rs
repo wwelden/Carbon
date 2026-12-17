@@ -376,7 +376,14 @@ fn method_cannot_see_the_calling_objects_fields() {
 
 #[test]
 fn dereference_expression_statement_keeps_the_star() {
-    assert_eq!(run_ok("let x = 5; let p = &x; *p + 1;"), vec!["6"]);
+    // The statement `*p + 1;` starts with `*`, so it must parse as a
+    // dereference expression rather than a pointer assignment. Observe its
+    // value as the function's result: running a file doesn't echo
+    // top-level statement values.
+    assert_eq!(
+        run_ok("let x = 5; let p = &x; fn f() int { *p + 1; } print(f());"),
+        vec!["6"]
+    );
 }
 
 #[test]
