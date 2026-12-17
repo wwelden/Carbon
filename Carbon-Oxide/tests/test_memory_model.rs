@@ -408,3 +408,31 @@ fn failed_function_call_restores_the_callers_scope() {
     let after = eval("inner;", &mut context);
     assert!(after.is_err(), "function local leaked into caller scope: {:?}", after);
 }
+
+// ---------- review round 2 ----------
+
+#[test]
+fn closures_made_in_a_while_loop_capture_that_iteration() {
+    let out = run_ok(
+        "let fs = ArrayList[];
+         let i = 0;
+         for i < 3 { let k = i; fs.push(z => k); i += 1; }
+         print(fs.get(0)(0));
+         print(fs.get(2)(0));
+         print(i);",
+    );
+    // (file mode also echoes the loop statement's value; check the prints)
+    assert_eq!(out[out.len() - 3..], ["0", "2", "3"]);
+}
+
+#[test]
+fn closures_made_in_a_do_while_loop_capture_that_iteration() {
+    let out = run_ok(
+        "let fs = ArrayList[];
+         let i = 0;
+         do { let k = i; fs.push(z => k); i += 1; } while (i < 3);
+         print(fs.get(0)(0));
+         print(i);",
+    );
+    assert_eq!(out[out.len() - 2..], ["0", "3"]);
+}

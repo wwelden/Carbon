@@ -188,26 +188,9 @@ impl Evaluator {
                     Value::Array(values) => {
                         let mut last_value = Value::Null;
                         for value in values {
-                            // Each iteration gets its own scope, so a closure made
-                            // in the body keeps that iteration's value of `var`
                             let iteration_env = context.env.child();
                             iteration_env.insert(var.clone(), value);
-                            let outer_env = std::mem::replace(&mut context.env, iteration_env);
-                            let mut body_result = Ok(());
-                            for stmt in &statements {
-                                match self.eval_statement(context, stmt.clone()) {
-                                    // Handle Print values immediately
-                                    Ok(Some(Value::Print(output))) => println!("{}", output),
-                                    Ok(Some(val)) => last_value = val,
-                                    Ok(None) => {}
-                                    Err(e) => {
-                                        body_result = Err(e);
-                                        break;
-                                    }
-                                }
-                            }
-                            context.env = outer_env;
-                            body_result?;
+                            self.eval_loop_body(context, iteration_env, &statements, &mut last_value)?;
                         }
                         Ok(Some(last_value))
                     }
@@ -223,19 +206,8 @@ impl Evaluator {
                     if !cond_val.is_truthy() {
                         break;
                     }
-                    for stmt in &statements {
-                        if let Some(val) = self.eval_statement(context, stmt.clone())? {
-                            // Handle Print values immediately
-                            match &val {
-                                Value::Print(output) => {
-                                    println!("{}", output);
-                                }
-                                _ => {
-                                    last_value = val;
-                                }
-                            }
-                        }
-                    }
+                    let iteration_env = context.env.child();
+                    self.eval_loop_body(context, iteration_env, &statements, &mut last_value)?;
                 }
                 Ok(Some(last_value))
             }
@@ -243,19 +215,8 @@ impl Evaluator {
                 let mut last_value = Value::Null;
                 loop {
                     // Execute the body first (at least once)
-                    for stmt in &statements {
-                        if let Some(val) = self.eval_statement(context, stmt.clone())? {
-                            // Handle Print values immediately
-                            match &val {
-                                Value::Print(output) => {
-                                    println!("{}", output);
-                                }
-                                _ => {
-                                    last_value = val;
-                                }
-                            }
-                        }
-                    }
+                    let iteration_env = context.env.child();
+                    self.eval_loop_body(context, iteration_env, &statements, &mut last_value)?;
                     // Then check the condition
                     let cond_val = self.eval_expr(context, condition.clone())?;
                     if !cond_val.is_truthy() {
@@ -315,6 +276,35 @@ impl Evaluator {
                 Ok(Some(value))
             }
         }
+    }
+
+    /// Runs one loop iteration's statements in `iteration_env`, a fresh child
+    /// scope, so `let`s stay inside the iteration and closures made in the body
+    /// keep that iteration's bindings. The enclosing scope is restored even if
+    /// a statement fails. Print values are printed immediately; any other
+    /// statement value becomes `last_value`.
+    fn eval_loop_body(
+        &mut self,
+        context: &mut Context,
+        iteration_env: Env,
+        statements: &[Statement],
+        last_value: &mut Value,
+    ) -> Result<()> {
+        let outer_env = std::mem::replace(&mut context.env, iteration_env);
+        let mut outcome = Ok(());
+        for stmt in statements {
+            match self.eval_statement(context, stmt.clone()) {
+                Ok(Some(Value::Print(output))) => println!("{}", output),
+                Ok(Some(val)) => *last_value = val,
+                Ok(None) => {}
+                Err(e) => {
+                    outcome = Err(e);
+                    break;
+                }
+            }
+        }
+        context.env = outer_env;
+        outcome
     }
 
     /// Helper method to handle builtin implementation functions
