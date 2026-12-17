@@ -47,6 +47,8 @@ pub enum Type {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClassMember {
     FieldDecl(FieldName),
+    /// Method name, parameter names joined with ',' ("" for none; identifiers
+    /// cannot contain ','), and the body expression.
     MethodDecl(MethodName, Var, Expr),
 }
 
@@ -107,6 +109,8 @@ pub enum Expr {
     PtrIncrementExpr(Box<Expr>),                 // Pointer increment (ptr++)
     PtrDecrementExpr(Box<Expr>),                 // Pointer decrement (ptr--)
     MultipleReturnExpr(Vec<Expr>),               // Multiple return values: return a, b, c
+    BlockExpr(Vec<Statement>),                   // `{ stmts }`: value is the last expression statement, else null
+    IndexExpr(Box<Expr>, Box<Expr>),             // Postfix indexing: a[i]
 }
 
 #[derive(Debug, Clone, PartialEq)]
