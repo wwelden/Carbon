@@ -436,3 +436,39 @@ fn closures_made_in_a_do_while_loop_capture_that_iteration() {
     );
     assert_eq!(out[out.len() - 2..], ["0", "3"]);
 }
+
+// ---------- review round 3 ----------
+
+#[test]
+fn methods_see_the_scope_their_class_was_declared_in() {
+    let out = run_ok(
+        "fn run() {
+             let factor = 3;
+             class S { v  scaled(x) { return x * factor } }
+             let s = new S();
+             return s.scaled(2);
+         }
+         print(run());",
+    );
+    assert_eq!(out, vec!["6"]);
+}
+
+#[test]
+fn redeclaring_a_variable_keeps_pointers_to_it() {
+    let out = run_ok(
+        "let x = 1; let p = &x;
+         let x = 2; print(*p);
+         x = 3; print(*p);",
+    );
+    assert_eq!(out, vec!["2", "3"]);
+}
+
+#[test]
+fn different_pointers_print_differently() {
+    let out = run_ok(
+        "let a = 1; let b = 1;
+         print(toString(&a) == toString(&b));
+         print(toString(&a) == toString(&a));",
+    );
+    assert_eq!(out, vec!["false", "true"]);
+}

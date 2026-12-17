@@ -39,6 +39,8 @@ pub enum Value {
         class_name: ClassName,
         fields: ObjectFields,
         methods: Rc<HashMap<MethodName, (Var, Expr)>>,
+        /// The scope the class was declared in; methods run in a child of it.
+        scope: Env,
     },
     Print(String),
     Error(String),
@@ -166,24 +168,17 @@ impl Env {
         Env(Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: Some(self.clone()) })))
     }
 
-    /// The outermost (global) scope of this chain.
-    pub fn root(&self) -> Self {
-        let mut scope = self.clone();
-        loop {
-            let parent = scope.0.borrow().parent.clone();
-            match parent {
-                Some(parent) => scope = parent,
-                None => return scope,
+    /// Declares `name` in this scope. An outer binding of the same name is
+    /// shadowed. Re-declaring a name already declared in this same scope
+    /// reuses its cell, so existing pointers and closures see the new value.
+    pub fn insert(&self, name: Var, value: Value) {
+        let existing = self.0.borrow().vars.get(&name).cloned();
+        match existing {
+            Some(slot) => *slot.borrow_mut() = value,
+            None => {
+                self.0.borrow_mut().vars.insert(name, new_slot(value));
             }
         }
-    }
-
-    /// Declares `name` in this scope with a fresh cell. An outer binding of
-    /// the same name is shadowed; an earlier binding in this same scope is
-    /// replaced (pointers to its old cell keep that cell, and closures, which
-    /// resolve names when called, see the new one).
-    pub fn insert(&self, name: Var, value: Value) {
-        self.0.borrow_mut().vars.insert(name, new_slot(value));
     }
 
     /// Binds `name` in this scope to an existing cell (used to expose an
@@ -248,6 +243,8 @@ impl fmt::Debug for Env {
 pub struct ClassDef {
     pub fields: Vec<FieldName>,
     pub methods: Vec<(MethodName, Var, Expr)>,
+    /// The scope the class was declared in (methods are lexically scoped).
+    pub env: Env,
 }
 
 impl Value {
@@ -468,9 +465,10 @@ impl fmt::Display for Value {
                 }
             }
             Value::BuiltinFunction(name) => write!(f, "[built-in function {}]", name),
-            // Names the pointee's type rather than printing it, so a pointer
-            // that (directly or indirectly) points at itself cannot recurse.
-            Value::Pointer(ptr) => write!(f, "[pointer to {}]", ptr.0.borrow().type_name()),
+            // Shows the pointee's type and the cell's address rather than the
+            // pointee itself, so a pointer that (directly or indirectly) points
+            // at itself cannot recurse, and distinct pointers print distinctly.
+            Value::Pointer(ptr) => write!(f, "[pointer to {} @{:p}]", ptr.0.borrow().type_name(), Rc::as_ptr(&ptr.0)),
             Value::NullPointer => write!(f, "[null pointer]"),
         }
     }

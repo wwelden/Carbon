@@ -178,7 +178,7 @@ impl Evaluator {
                 // Generate automatic getters, setters, and init method
                 self.generate_automatic_methods(&fields, &mut methods);
 
-                let class_def = ClassDef { fields, methods };
+                let class_def = ClassDef { fields, methods, env: context.env.clone() };
                 context.classes.insert(class_name, class_def);
                 Ok(Some(Value::Null))
             }
@@ -765,6 +765,7 @@ impl Evaluator {
                     class_name,
                     fields: ObjectFields::new(class_def.fields.iter().cloned()),
                     methods: Rc::new(method_map),
+                    scope: class_def.env.clone(),
                 })
             }
             Expr::FieldAccessExpr(object_expr, field_name) => {
@@ -823,21 +824,22 @@ impl Evaluator {
     /// the object's fields are visible by name and share the object's storage,
     /// so `result = result + v` and `this.result = v` both update the object.
     fn call_method(&mut self, context: &mut Context, object: Value, method_name: &str, arg: Value) -> Result<Value> {
-        let (param, body) = match &object {
-            Value::Object { methods, .. } => methods.get(method_name).cloned().ok_or_else(|| {
-                CarbonError::runtime_error(&format!("Method '{}' not found", method_name))
-            })?,
+        let (param, body, fields_scope) = match &object {
+            Value::Object { fields, methods, scope, .. } => {
+                let (param, body) = methods.get(method_name).cloned().ok_or_else(|| {
+                    CarbonError::runtime_error(&format!("Method '{}' not found", method_name))
+                })?;
+                // Parent on the class's declaring scope, not the caller's: a method
+                // must not see (or overwrite) the locals or fields of whoever called it
+                let fields_scope = scope.child();
+                for (name, slot) in fields.iter() {
+                    fields_scope.bind_slot(name.clone(), slot.clone());
+                }
+                (param, body, fields_scope)
+            }
             _ => return Err(CarbonError::type_error("Method call requires an object")),
         };
 
-        // Parent on the global scope, not the caller's: a method must not see
-        // (or overwrite) the locals or fields of whoever called it
-        let fields_scope = context.env.root().child();
-        if let Value::Object { fields, .. } = &object {
-            for (name, slot) in fields.iter() {
-                fields_scope.bind_slot(name.clone(), slot.clone());
-            }
-        }
         let method_env = fields_scope.child();
         method_env.insert("this".to_string(), object);
         if !param.is_empty() {
