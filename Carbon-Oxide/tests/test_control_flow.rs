@@ -1,24 +1,54 @@
 //! End-to-end tests for control flow and block parsing: each test runs a
 //! Carbon program through the `carbon` binary and checks what it prints.
 
-use assert_cmd::Command;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
 
 /// Run `source` as a Carbon file and return (success, stdout, stderr).
+/// Kills the program after 10s so a non-terminating loop fails the test.
 fn run(source: &str) -> (bool, String, String) {
-    let mut file = tempfile::Builder::new().suffix(".cb").tempfile().unwrap();
-    file.write_all(source.as_bytes()).unwrap();
-    let output = Command::cargo_bin("carbon")
-        .unwrap()
-        .arg(file.path())
-        .timeout(std::time::Duration::from_secs(10))
-        .output()
-        .unwrap();
-    (
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    let path = std::env::temp_dir().join(format!(
+        "carbon_control_flow_{}_{}.cb",
+        std::process::id(),
+        NEXT_FILE.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::File::create(&path)
+        .and_then(|mut f| f.write_all(source.as_bytes()))
+        .expect("write temp program");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_carbon"))
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn carbon");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait for carbon") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let _ = std::fs::remove_file(&path);
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    if status.is_none() {
+        stderr.push_str("\n[timed out after 10s]");
+    }
+    (status.map_or(false, |s| s.success()), stdout, stderr)
 }
 
 fn assert_output(source: &str, expected: &str) {
