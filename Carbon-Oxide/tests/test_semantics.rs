@@ -223,3 +223,59 @@ fn string_len_counts_characters() {
         .unwrap();
     assert_eq!(length, Value::Int(5));
 }
+
+// ---------- lexer: non-ASCII text, names, positions ----------
+
+#[test]
+fn non_ascii_strings_lex_and_count_characters() {
+    let r = run("let s = \"héllo\";\nprint(s.len);\nprint(s);\nprint(\"10 ÷ 2\");\nprint(5);\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["5", "héllo", "10 ÷ 2", "5"]);
+}
+
+#[test]
+fn non_ascii_in_comments_is_ignored() {
+    let r = run("// café ☕\nprint(1); // naïve\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["1"]);
+}
+
+#[test]
+fn builtin_constants_can_be_read_and_shadowed() {
+    let r = run("print(PI > 3);\nlet E = 5;\nprint(E);\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["true", "5"]);
+}
+
+#[test]
+fn capitalized_names_can_be_variables_and_constants() {
+    let r = run("let Total = 1;\nTotal = Total + 1;\nprint(Total);\nconst MAX = 10;\nprint(MAX);\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["2", "10"]);
+    assert_fails_with("const MAX = 10;\nMAX += 5;\n", &["constant 'MAX'"]);
+}
+
+#[test]
+fn class_names_still_work_with_new() {
+    let r = run("class Point { x; y; }\nlet p = new Point();\nprint(typeof(p));\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["object"]);
+}
+
+#[test]
+fn underscore_prefixed_identifiers() {
+    let r = run("let _tmp = 3;\nprint(_tmp);\nprint(match 4 { _ => \"any\" });\n");
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(lines(&r), vec!["3", "any"]);
+}
+
+#[test]
+fn parser_errors_report_real_line_and_column() {
+    assert_fails_with("let a = 1;\nlet b = 2;\nlet c = ;\n", &["line 3, column 9"]);
+    assert_fails_with("let a = 1;\n  fn (int x) {}\n", &["line 2, column 6"]);
+}
+
+#[test]
+fn lexer_errors_report_real_line_and_column() {
+    assert_fails_with("let a = 1;\nlet b = 2 @ 3;\n", &["'@'", "line 2, column 11"]);
+}
