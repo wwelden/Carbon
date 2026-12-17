@@ -311,10 +311,35 @@ impl Evaluator {
         }
     }
 
-    /// Run statements in order. A `print` result from any statement but the
+    /// Run a `{ ... }` block. A `print` result from any statement but the
     /// last is shown immediately (as loops already do); the block's value is
     /// that of its last statement if it is an expression statement, else null.
+    ///
+    /// Names the block declares (`let x = ...`, `fn f`, ...) are local to it:
+    /// afterwards they get back their previous binding. Updates to outer
+    /// variables (`x += 1`, `x++`) persist.
     fn exec_block(&mut self, context: &mut Context, statements: &[Statement]) -> Result<Value> {
+        let shadowed: Vec<(String, Option<Value>)> = statements
+            .iter()
+            .flat_map(Self::declared_names)
+            .map(|name| {
+                let previous = context.env.get(&name).cloned();
+                (name, previous)
+            })
+            .collect();
+
+        let result = self.exec_block_statements(context, statements);
+
+        for (name, previous) in shadowed.into_iter().rev() {
+            match previous {
+                Some(value) => context.env.insert(name, value),
+                None => context.env.remove(&name),
+            };
+        }
+        result
+    }
+
+    fn exec_block_statements(&mut self, context: &mut Context, statements: &[Statement]) -> Result<Value> {
         let mut last_value = Value::Null;
         for (i, stmt) in statements.iter().enumerate() {
             let value = self.eval_statement(context, stmt.clone())?.unwrap_or(Value::Null);
@@ -328,6 +353,20 @@ impl Evaluator {
             }
         }
         Ok(last_value)
+    }
+
+    /// Names a statement declares in the scope it appears in.
+    fn declared_names(stmt: &Statement) -> Vec<String> {
+        match stmt {
+            Statement::LetStmt(name, _)
+            | Statement::ConstStmt(name, _)
+            | Statement::VarStmt(name, _)
+            | Statement::TypedVarStmt(_, name, _)
+            | Statement::TypedLetStmt(_, name, _)
+            | Statement::FnDeclStmt(name, _, _, _, _) => vec![name.clone()],
+            Statement::MultipleAssignStmt(names, _) => names.clone(),
+            _ => Vec::new(),
+        }
     }
 
     /// Run `statements` then `tail` in the current environment, emitting every
@@ -390,11 +429,7 @@ impl Evaluator {
         } else {
             param.split(',').map(str::to_string).collect()
         };
-        if params.len() > 1 {
-            Self::bind_args(&mut method_env, &params, arg)?;
-        } else if let Some(name) = params.first() {
-            method_env.insert(name.clone(), arg);
-        }
+        Self::bind_args(&mut method_env, &params, arg)?;
         method_env.insert("this".to_string(), object);
 
         let old_env = std::mem::replace(&mut context.env, method_env);

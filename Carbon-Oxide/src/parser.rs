@@ -43,6 +43,14 @@ impl Parser {
             Token::For => self.for_statement(),
             Token::Do => self.do_while_statement(),
             Token::Return => self.return_statement(),
+            Token::If => {
+                // A statement-level `if` ends at its closing brace, so a next
+                // line starting with `-`, `*`, `(` or `[` is a new statement.
+                self.advance();
+                let expr = self.if_expression()?;
+                self.consume_semicolon()?;
+                Ok(Statement::ExprStmt(expr))
+            }
             Token::Identifier(name) => {
                 let name = name.clone();
                 self.advance();

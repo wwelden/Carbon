@@ -407,3 +407,64 @@ print("parsed");
         "parsed\n",
     );
 }
+
+// --- review follow-ups -----------------------------------------------------
+
+#[test]
+fn let_inside_if_block_does_not_clobber_outer_variable() {
+    assert_output(
+        r#"
+let x = 5;
+if true {
+    let x = 1;
+    print(x);
+}
+print(x);
+"#,
+        "1\n5\n",
+    );
+}
+
+#[test]
+fn updates_to_outer_variables_inside_if_block_persist() {
+    assert_output(
+        r#"
+let count = 0;
+if true {
+    count += 2;
+    count++;
+}
+print(count);
+"#,
+        "3\n",
+    );
+}
+
+#[test]
+fn if_statement_ends_at_closing_brace() {
+    // The next line must not be parsed as a continuation of the `if`.
+    assert_output(
+        r#"
+let a = 5;
+if a > 10 { print("big") }
+-1;
+if a > 1 { print("small") }
+(a);
+print("done");
+"#,
+        "-1\nsmall\n5\ndone\n",
+    );
+}
+
+#[test]
+fn method_arity_is_checked_for_zero_and_one_params() {
+    let (ok, _stdout, stderr) = run(r#"
+class P {
+    fn zero() { 7 }
+}
+let p = new P();
+print(p.zero(5));
+"#);
+    assert!(!ok, "calling a zero-param method with an argument should fail");
+    assert!(stderr.to_lowercase().contains("argument"), "stderr: {}", stderr);
+}
