@@ -1,8 +1,8 @@
 //! End-to-end checks of language semantics: each test runs the `carbon`
 //! binary on a small program and checks what it prints or the error it reports.
 
-use assert_cmd::Command;
-use std::io::Write;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Run {
     ok: bool,
@@ -11,9 +11,15 @@ struct Run {
 }
 
 fn run(source: &str) -> Run {
-    let mut file = tempfile::Builder::new().suffix(".cb").tempfile().unwrap();
-    file.write_all(source.as_bytes()).unwrap();
-    let out = Command::cargo_bin("carbon").unwrap().arg(file.path()).output().unwrap();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "carbon_semantics_{}_{}.cb",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&path, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_carbon")).arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
     Run {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -73,6 +79,13 @@ fn const_increment_and_decrement_are_errors() {
 #[test]
 fn const_redeclaration_with_let_is_error() {
     assert_fails_with("const c = 10;\nlet c = 2;\n", &["constant 'c'"]);
+}
+
+#[test]
+fn const_cannot_be_redeclared_as_function_or_loop_variable() {
+    assert_fails_with("const c = 1;\nfn c() int { return 2; }\n", &["constant 'c'"]);
+    assert_fails_with("const c = 1;\nprint(for c in [2, 3] { c });\n", &["constant 'c'"]);
+    assert_fails_with("const c = 1;\nfor c in [2, 3] { print(c); }\n", &["constant 'c'"]);
 }
 
 #[test]

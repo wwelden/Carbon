@@ -144,6 +144,7 @@ impl Evaluator {
                 Ok(Some(Value::Null))
             }
             Statement::FnDeclStmt(name, params, return_type, statements, return_expr) => {
+                Self::check_not_const(context, &name)?;
                 let func = Value::TypedFunction {
                     env: context.env.clone(),
                     params,
@@ -819,6 +820,7 @@ impl Evaluator {
 
             // Loop expressions
             Expr::ForInExpr(var, array_expr, body_expr) => {
+                Self::check_not_const(context, &var)?;
                 let array_value = self.eval_expr(context, *array_expr)?;
                 match array_value {
                     Value::Array(values) => {
