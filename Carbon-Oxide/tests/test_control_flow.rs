@@ -1,0 +1,409 @@
+//! End-to-end tests for control flow and block parsing: each test runs a
+//! Carbon program through the `carbon` binary and checks what it prints.
+
+use assert_cmd::Command;
+use std::io::Write;
+
+/// Run `source` as a Carbon file and return (success, stdout, stderr).
+fn run(source: &str) -> (bool, String, String) {
+    let mut file = tempfile::Builder::new().suffix(".cb").tempfile().unwrap();
+    file.write_all(source.as_bytes()).unwrap();
+    let output = Command::cargo_bin("carbon")
+        .unwrap()
+        .arg(file.path())
+        .timeout(std::time::Duration::from_secs(10))
+        .output()
+        .unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn assert_output(source: &str, expected: &str) {
+    let (ok, stdout, stderr) = run(source);
+    assert!(ok, "program failed.\nstdout:\n{}\nstderr:\n{}", stdout, stderr);
+    assert_eq!(stdout, expected, "stderr:\n{}", stderr);
+}
+
+// --- 1. `return` exits the function from inside nested blocks -------------
+
+#[test]
+fn return_inside_for_in_exits_function() {
+    assert_output(
+        r#"
+fn first(int unused) {
+    for x in [7, 8, 9] {
+        return x;
+    }
+    return 0;
+}
+print(first(1));
+"#,
+        "7\n",
+    );
+}
+
+#[test]
+fn return_inside_while_exits_function() {
+    // Without return propagation this loop never terminates.
+    assert_output(
+        r#"
+fn spin(int n) {
+    for n > 0 {
+        return "left loop";
+    }
+    return "never";
+}
+print(spin(1));
+"#,
+        "left loop\n",
+    );
+}
+
+#[test]
+fn return_inside_if_exits_function() {
+    assert_output(
+        r#"
+fn classify(int n) {
+    if n > 0 {
+        return "positive";
+    }
+    return "non-positive";
+}
+print(classify(5));
+print(classify(-1));
+"#,
+        "positive\nnon-positive\n",
+    );
+}
+
+#[test]
+fn return_inside_if_inside_loop() {
+    assert_output(
+        r#"
+fn findFirstOver(int limit) {
+    for x in [1, 5, 10, 20] {
+        if x > limit {
+            return x;
+        }
+    }
+    return -1;
+}
+print(findFirstOver(6));
+print(findFirstOver(100));
+"#,
+        "10\n-1\n",
+    );
+}
+
+#[test]
+fn statements_after_return_do_not_run() {
+    assert_output(
+        r#"
+fn early() {
+    if true {
+        return 1;
+    }
+    for x in [1] {
+        print("should not print");
+    }
+    return 2;
+}
+print(early());
+"#,
+        "1\n",
+    );
+}
+
+#[test]
+fn return_in_callee_does_not_exit_caller() {
+    assert_output(
+        r#"
+fn inner() {
+    if true { return "inner"; }
+    "unreachable"
+}
+fn outer() {
+    let v = inner();
+    return v + " then outer";
+}
+print(outer());
+"#,
+        "inner then outer\n",
+    );
+}
+
+#[test]
+fn return_outside_function_is_an_error() {
+    let (ok, _stdout, stderr) = run("return 5;\n");
+    assert!(!ok);
+    assert!(stderr.contains("return"), "stderr: {}", stderr);
+}
+
+// --- 2. `if` blocks are statement blocks, `else` is optional --------------
+
+#[test]
+fn if_without_else_yields_null() {
+    assert_output(
+        r#"
+let a = if true { "ok" };
+let b = if false { "ok" };
+print(a);
+print(b == null);
+"#,
+        "ok\ntrue\n",
+    );
+}
+
+#[test]
+fn if_block_value_is_last_expression() {
+    assert_output(
+        r#"
+let v = if true {
+    let y = 2;
+    y * 3
+} else {
+    0
+};
+print(v);
+"#,
+        "6\n",
+    );
+}
+
+#[test]
+fn else_if_chain() {
+    assert_output(
+        r#"
+fn grade(int s) {
+    if s >= 90 { "A" } else if s >= 80 { "B" } else if s >= 70 { "C" } else { "F" }
+}
+print(grade(95));
+print(grade(85));
+print(grade(75));
+print(grade(10));
+"#,
+        "A\nB\nC\nF\n",
+    );
+}
+
+#[test]
+fn else_if_without_final_else() {
+    assert_output(
+        r#"
+let x = 5;
+let r = if x > 10 { "big" } else if x > 1 { "medium" };
+print(r);
+let s = if x > 10 { "big" } else if x > 100 { "huge" };
+print(s == null);
+"#,
+        "medium\ntrue\n",
+    );
+}
+
+#[test]
+fn if_statement_runs_only_taken_branch() {
+    assert_output(
+        r#"
+if 1 > 2 {
+    print("wrong");
+} else {
+    print("right");
+}
+if true {
+    print("first");
+    print("second");
+}
+print("done");
+"#,
+        "right\nfirst\nsecond\ndone\n",
+    );
+}
+
+#[test]
+fn if_still_works_as_inline_expression() {
+    assert_output(
+        "print(if 3 > 2 { \"yes\" } else { \"no\" });\n",
+        "yes\n",
+    );
+}
+
+#[test]
+fn readme_style_factorial_with_guard_clause() {
+    // The README's loop-based factorial, plus an early `return` in an `if`.
+    // (Recursion depends on the environment rework in a separate change.)
+    assert_output(
+        r#"
+fn factorial(int n) {
+    if n < 0 {
+        return -1;
+    }
+    let result = 1;
+    let i = 1;
+    for i <= n {
+        result *= i;
+        i++;
+    }
+    return result;
+}
+print(factorial(6));
+print(factorial(-3));
+"#,
+        "720\n-1\n",
+    );
+}
+
+// --- 3. a function body's last statement runs exactly once ----------------
+
+#[test]
+fn last_statement_runs_once() {
+    assert_output(
+        r#"
+fn loud() {
+    for i in [1] {
+        print("hi");
+    }
+}
+fn wrapper() {
+    loud();
+}
+wrapper();
+"#,
+        "hi\n",
+    );
+}
+
+#[test]
+fn every_print_in_function_body_is_shown() {
+    assert_output(
+        r#"
+fn greet() {
+    print("a");
+    print("b");
+    print("c");
+}
+greet();
+"#,
+        "a\nb\nc\n",
+    );
+}
+
+#[test]
+fn function_value_is_last_expression() {
+    assert_output(
+        r#"
+fn twice(int n) {
+    let d = n * 2;
+    d
+}
+print(twice(21));
+"#,
+        "42\n",
+    );
+}
+
+// --- 4. class methods: `fn`, multiple typed params, statement bodies ------
+
+#[test]
+fn fn_methods_with_multiple_params_and_statement_bodies() {
+    assert_output(
+        r#"
+class Calc {
+    label
+
+    fn add(int a, int b) {
+        let s = a + b;
+        return s;
+    }
+
+    fn sign(int n) {
+        if n < 0 {
+            return "neg";
+        }
+        "non-neg"
+    }
+
+    fn hello() {
+        print("hello");
+        print("world");
+    }
+}
+
+let c = new Calc();
+print(c.add(2, 3));
+print(c.sign(-4));
+print(c.sign(4));
+c.hello();
+"#,
+        "5\nneg\nnon-neg\nhello\nworld\n",
+    );
+}
+
+#[test]
+fn fn_method_can_read_this() {
+    assert_output(
+        r#"
+class Box {
+    width
+    fn describe(string prefix) {
+        let w = this.width;
+        prefix + toString(w)
+    }
+}
+let b = new Box();
+print(b.describe("width: "));
+"#,
+        "width: null\n",
+    );
+}
+
+#[test]
+fn fn_method_wrong_arg_count_is_an_error() {
+    let (ok, _stdout, stderr) = run(r#"
+class Calc {
+    fn add(int a, int b) { a + b }
+}
+let c = new Calc();
+print(c.add(1));
+"#);
+    assert!(!ok);
+    assert!(stderr.to_lowercase().contains("argument"), "stderr: {}", stderr);
+}
+
+#[test]
+fn legacy_method_syntax_still_works() {
+    assert_output(
+        r#"
+class Doubler {
+    double(x) { return x * 2 }
+}
+let d = new Doubler();
+print(d.double(21));
+"#,
+        "42\n",
+    );
+}
+
+#[test]
+fn fields_without_semicolons_and_example_class_parses() {
+    assert_output(
+        r#"
+class Calculator {
+    result
+
+    fn add(int value) {
+        result = result + value;
+    }
+
+    fn reset() {
+        result = 0;
+    }
+}
+let calc = new Calculator();
+print("parsed");
+"#,
+        "parsed\n",
+    );
+}
