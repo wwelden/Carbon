@@ -104,7 +104,8 @@ fn pointer_sees_later_writes_to_the_variable() {
 #[test]
 fn swap_through_pointers_in_a_function() {
     let out = run_ok(
-        "fn swap(int a, int b) { let t = *a; *a = *b; *b = t; return null; }
+        // Parameter types are enforced, so pointer parameters are typed `*int`
+        "fn swap(*int a, *int b) { let t = *a; *a = *b; *b = t; return null; }
          let x = 100; let y = 200;
          swap(&x, &y);
          print(x); print(y);",

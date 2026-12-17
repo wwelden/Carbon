@@ -5,17 +5,36 @@ use crate::lexer::Token;
 pub struct Parser {
     tokens: Vec<Token>,
     current: usize,
-    line: usize,
-    column: usize,
+    /// Start (line, column) of each token, from `Lexer::positions`. Empty when the
+    /// parser was built with `new`, in which case errors report line 1, column 1.
+    positions: Vec<(usize, usize)>,
+}
+
+/// The variable name a token stands for, if it can name a variable. Capitalized
+/// names (lexed as class names) and the built-in constants (`E`, `PI`, ...) are
+/// ordinary names; whether a capitalized name is a class depends on where it appears.
+fn token_as_name(token: &Token) -> Option<String> {
+    match token {
+        Token::Identifier(name) | Token::ClassName(name) => Some(name.clone()),
+        Token::E => Some("E".to_string()),
+        Token::Pi => Some("PI".to_string()),
+        Token::Phi => Some("PHI".to_string()),
+        Token::Avogadro => Some("AVOGADRO".to_string()),
+        _ => None,
+    }
 }
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
+        Self::with_positions(tokens, Vec::new())
+    }
+
+    /// A parser whose errors report the source position of the offending token.
+    pub fn with_positions(tokens: Vec<Token>, positions: Vec<(usize, usize)>) -> Self {
         Self {
             tokens,
             current: 0,
-            line: 1,
-            column: 1,
+            positions,
         }
     }
 
@@ -43,8 +62,8 @@ impl Parser {
             Token::For => self.for_statement(),
             Token::Do => self.do_while_statement(),
             Token::Return => self.return_statement(),
-            Token::Identifier(name) => {
-                let name = name.clone();
+            token if token_as_name(token).is_some() => {
+                let name = token_as_name(token).unwrap();
                 self.advance();
 
                 match &self.peek() {
@@ -78,7 +97,7 @@ impl Parser {
 
                         // Consume comma-separated identifiers
                         while self.match_token(&Token::Comma) {
-                            if let Token::Identifier(var_name) = self.advance().clone() {
+                            if let Some(var_name) = token_as_name(&self.advance().clone()) {
                                 vars.push(var_name);
                             } else {
                                 // Not a multiple assignment, backtrack
@@ -296,7 +315,7 @@ impl Parser {
 
     fn peek_for_in(&self) -> bool {
         // Look ahead to see if this is "identifier in" pattern
-        if let Token::Identifier(_) = self.peek() {
+        if token_as_name(self.peek()).is_some() {
             if self.current + 1 < self.tokens.len() {
                 matches!(self.tokens[self.current + 1], Token::In)
             } else {
@@ -598,15 +617,9 @@ impl Parser {
 
                 self.consume(&Token::RightParen)?;
 
-                // For now, we'll create a tuple for multiple arguments
-                if args.len() == 1 {
-                    expr = Expr::ApplyExpr(Box::new(expr), Box::new(args[0].clone()));
-                } else if args.is_empty() {
-                    expr = Expr::ApplyExpr(Box::new(expr), Box::new(Expr::NullExpr));
-                } else {
-                    // Multiple arguments - create a tuple
-                    expr = Expr::ApplyExpr(Box::new(expr), Box::new(Expr::TupleExpr(args)));
-                }
+                // Keep the argument list as written, so f((1, 2)) passes one tuple
+                // and f(1, 2) passes two arguments.
+                expr = Expr::ApplyExpr(Box::new(expr), args);
             } else if self.match_token(&Token::Dot) {
                 let method_name = self.consume_identifier()?;
                 if method_name == "len" {
@@ -669,7 +682,7 @@ impl Parser {
             Token::String(s) => Ok(Expr::StringExpr(s)),
             Token::Null => Ok(Expr::NullExpr),
             Token::NullPtr => Ok(Expr::VarExpr("nullptr".to_string())),
-            Token::Identifier(name) => {
+            Token::Identifier(name) | Token::ClassName(name) => {
                 if self.match_token(&Token::Arrow) {
                     // Arrow function
                     let body = self.expression()?;
@@ -678,10 +691,10 @@ impl Parser {
                     Ok(Expr::VarExpr(name))
                 }
             }
-            Token::E => Ok(Expr::EExpr),
-            Token::Pi => Ok(Expr::PiExpr),
-            Token::Phi => Ok(Expr::PhiExpr),
-            Token::Avogadro => Ok(Expr::AvogadroExpr),
+            // Built-in constants are prelude variables, so a program can shadow them.
+            Token::E | Token::Pi | Token::Phi | Token::Avogadro => {
+                Ok(Expr::VarExpr(token_as_name(&token).unwrap()))
+            }
             Token::This => Ok(Expr::ThisExpr),
 
             // Built-in functions
@@ -732,7 +745,7 @@ impl Parser {
                 self.consume(&Token::LeftParen)?;
                 let msg = match self.advance().clone() {
                     Token::String(s) => s,
-                    _ => return Err(self.error("Expected string literal after 'err'")),
+                    _ => return Err(self.error_prev("Expected string literal after 'err'")),
                 };
                 self.consume(&Token::RightParen)?;
                 Ok(Expr::ErrorExpr(msg))
@@ -774,7 +787,7 @@ impl Parser {
             Token::QueueType => self.queue_expression(),
             Token::LinkedListType => self.linkedlist_expression(),
 
-            _ => Err(self.error(&format!("Unexpected token: {:?}", token))),
+            _ => Err(self.error_prev(&format!("Unexpected token: {:?}", token))),
         }
     }
 
@@ -842,7 +855,7 @@ impl Parser {
                     if let Token::Int(end) = self.advance().clone() {
                         Ok(Pattern::RangePat(i, end))
                     } else {
-                        Err(self.error("Expected integer after '..' in range pattern"))
+                        Err(self.error_prev("Expected integer after '..' in range pattern"))
                     }
                 } else {
                     Ok(Pattern::LitPat(Literal::IntLit(i)))
@@ -853,6 +866,7 @@ impl Parser {
             Token::String(s) => Ok(Pattern::LitPat(Literal::StringLit(s))),
             Token::Null => Ok(Pattern::LitPat(Literal::NullLit)),
             Token::Identifier(name) => Ok(Pattern::VarPat(name)),
+            Token::ClassName(name) => Ok(Pattern::VarPat(name)),
             Token::Wildcard => Ok(Pattern::WildcardPat),
             Token::LeftBracket => {
                 let mut patterns = Vec::new();
@@ -890,7 +904,7 @@ impl Parser {
                     Ok(first_pattern)
                 }
             }
-            _ => Err(self.error(&format!("Invalid pattern: {:?}", token))),
+            _ => Err(self.error_prev(&format!("Invalid pattern: {:?}", token))),
         }
     }
 
@@ -1011,8 +1025,22 @@ impl Parser {
                 if name.chars().next().unwrap().is_uppercase() && name.len() == 1 {
                     Type::GenericType(name)
                 } else {
-                    return Err(self.error(&format!("Unknown type: {}", name)));
+                    return Err(self.error_prev(&format!("Unknown type: {}", name)));
                 }
+            }
+            Token::LeftParen => {
+                // Tuple type: (int, string)
+                let mut types = Vec::new();
+                if !self.check(&Token::RightParen) {
+                    loop {
+                        types.push(self.parse_type()?);
+                        if !self.match_token(&Token::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.consume(&Token::RightParen)?;
+                Type::TupleType(types)
             }
             Token::Multiply => {
                 // Pointer type (*T)
@@ -1057,7 +1085,7 @@ impl Parser {
                 self.consume(&Token::Greater)?;
                 return Ok(Type::LinkedListType(Box::new(inner_type)));
             }
-            _ => return Err(self.error("Expected type")),
+            _ => return Err(self.error_prev("Expected type")),
         };
 
         if self.match_token(&Token::LeftBracket) {
@@ -1119,7 +1147,7 @@ impl Parser {
             Token::MultiplyAssign => Ok(CompoundOp::MultEq),
             Token::DivideAssign => Ok(CompoundOp::DivEq),
             Token::ModuloAssign => Ok(CompoundOp::ModEq),
-            _ => Err(self.error("Invalid compound assignment operator")),
+            _ => Err(self.error_prev("Invalid compound assignment operator")),
         }
     }
 
@@ -1204,9 +1232,10 @@ impl Parser {
     }
 
     fn consume_identifier(&mut self) -> Result<String> {
-        match self.advance().clone() {
-            Token::Identifier(name) => Ok(name),
-            token => Err(self.error(&format!("Expected identifier, got {:?}", token))),
+        let token = self.advance().clone();
+        match token_as_name(&token) {
+            Some(name) => Ok(name),
+            None => Err(self.error_prev(&format!("Expected identifier, got {:?}", token))),
         }
     }
 
@@ -1214,7 +1243,7 @@ impl Parser {
         match self.advance().clone() {
             Token::ClassName(name) => Ok(name),
             Token::Identifier(name) => Ok(name), // Allow lowercase for now
-            token => Err(self.error(&format!("Expected class name, got {:?}", token))),
+            token => Err(self.error_prev(&format!("Expected class name, got {:?}", token))),
         }
     }
 
@@ -1274,8 +1303,22 @@ impl Parser {
         }
     }
 
+    /// An error at the token about to be read.
     fn error(&self, message: &str) -> CarbonError {
-        CarbonError::parser_error(message, self.line, self.column)
+        self.error_at(self.current, message)
+    }
+
+    /// An error at the token just consumed.
+    fn error_prev(&self, message: &str) -> CarbonError {
+        self.error_at(self.current.saturating_sub(1), message)
+    }
+
+    fn error_at(&self, index: usize, message: &str) -> CarbonError {
+        let (line, column) = self.positions.get(index)
+            .or_else(|| self.positions.last())
+            .copied()
+            .unwrap_or((1, 1));
+        CarbonError::parser_error(message, line, column)
     }
 
     // Data structure parsing methods

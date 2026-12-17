@@ -597,10 +597,10 @@ mod evaluator_tests {
         // Call the function with multiple arguments
         let func_call = Expr::ApplyExpr(
             Box::new(Expr::VarExpr("divmod".to_string())),
-            Box::new(Expr::TupleExpr(vec![
+            vec![
                 Expr::IntExpr(17),
                 Expr::IntExpr(5)
-            ]))
+            ]
         );
 
         let result = eval.eval_expr(&mut context, func_call).unwrap();

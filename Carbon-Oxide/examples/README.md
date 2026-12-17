@@ -1,6 +1,12 @@
 # Carbon Programming Language Examples
 
-This directory contains 10 comprehensive examples showcasing all major features of the Carbon programming language.
+This directory contains 10 examples covering the major features of the Carbon programming language.
+
+> **Status:** only `01_basics.cb` currently runs to completion. The others stop with a
+> parser error on syntax that isn't supported yet (`if` blocks as statements, the
+> `while` keyword, index syntax `arr[i]`, tuple access `t.0`, methods declared with `fn`
+> inside classes) or hit broken features (recursion, classes). See
+> [Known issues](../README.md#known-issues).
 
 ## Quick Start
 
@@ -26,8 +32,8 @@ cargo run examples/[filename].cb
 ### 3. **03_data_structures.cb** - Built-in Data Types
 - Arrays: `[1, 2, 3]`
 - ArrayList: `ArrayList[1, 2, 3]`
-- Set: `Set[1, 2, 3]` (duplicates removed)
-- Map: `Map["key" -> value]`
+- Set: `Set{1, 2, 3}` (duplicates removed)
+- Map: `Map{"key": value}`
 - Stack: `Stack[1, 2, 3]` (LIFO)
 - Queue: `Queue[1, 2, 3]` (FIFO)
 - **Sum function**: Works on all data structures
@@ -89,14 +95,14 @@ let quotient, remainder := divmod(17, 5);
 ```carbon
 let array = [1, 2, 3];
 let list = ArrayList[4, 5, 6];
-let set = Set[7, 8, 9];
+let set = Set{7, 8, 9};
 
 print(toString(sum(array)));  // Works on all data structures
 print(toString(list.sum));    // Method syntax also available
 ```
 
-### ✅ **Object-Oriented Programming**
-```carbon
+### ❌ **Object-Oriented Programming** (doesn't parse yet: methods declared with `fn` inside a class)
+```text
 class Animal {
     name
     fn makeSound() { print(name + " makes a sound"); }
@@ -110,12 +116,11 @@ class Dog extends Animal {
 
 ### ✅ **Pattern Matching with Tuples**
 ```carbon
-fn analyzePoint(tuple point) string {
+fn analyzePoint((int, int) point) string {
     return match point {
         (0, 0) => "Origin",
         (x, 0) => "On X-axis",
-        (x, y) if x == y => "Diagonal",
-        _ => "Other location"
+        (x, y) => if x == y { "Diagonal" } else { "Other location" }
     };
 }
 ```
@@ -132,14 +137,14 @@ print(toBinary(a << 1));     // Left shift to binary
 ```carbon
 fn square(int x) int { return x * x; }
 let numbers = [1, 2, 3, 4, 5];
-let squared = map(numbers, square);
+let squared = map(square)(numbers);   // builtins are curried
 ```
 
 ### ✅ **Safe Pointer Operations**
 ```carbon
 let value = 42;
 let ptr = &value;
-*ptr = 100;  // Modify through pointer
+*ptr = 100;  // Parses, but doesn't modify value yet (see Known issues)
 ```
 
 ## Running Examples
@@ -164,7 +169,7 @@ done
 
 ## Language Features Summary
 
-- **Type System**: `int`, `string`, `bool`, `real`, arrays, custom classes
+- **Type System**: `int`, `string`, `bool`, arrays, tuples, collections; annotations are checked at runtime
 - **Functions**: Single and multiple return values, Go-style syntax
 - **Data Structures**: Array, ArrayList, Set, Map, Stack, Queue with universal `sum()`
 - **OOP**: Classes, inheritance, automatic getters/setters
@@ -173,4 +178,4 @@ done
 - **Systems**: Pointers, memory management, bitwise operations
 - **Advanced**: Do-while loops, mathematical constants, recursion
 
-Carbon combines the best of modern programming languages with safety, expressiveness, and performance.
+Carbon is experimental; see the main README for what currently works.

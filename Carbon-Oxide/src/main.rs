@@ -91,7 +91,7 @@ fn execute_source(source: &str, context: &mut Context) -> Result<(), CarbonError
     let mut lexer = Lexer::new(source);
     let tokens = lexer.tokenize()?;
 
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::with_positions(tokens, lexer.positions().to_vec());
     let statements = parser.parse()?;
 
     let mut evaluator = Evaluator::new();
@@ -174,7 +174,7 @@ fn execute_line(line: &str, context: &mut Context) -> Result<Option<Value>, Carb
     let mut lexer = Lexer::new(line);
     let tokens = lexer.tokenize()?;
 
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::with_positions(tokens, lexer.positions().to_vec());
     let statements = parser.parse()?;
 
     let mut evaluator = Evaluator::new();

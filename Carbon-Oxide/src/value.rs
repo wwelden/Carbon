@@ -142,6 +142,8 @@ impl fmt::Debug for ObjectFields {
 /// One scope: its own variables plus a link to the enclosing scope.
 struct Scope {
     vars: HashMap<Var, Slot>,
+    /// Names declared with `const` in this scope.
+    consts: HashSet<Var>,
     parent: Option<Env>,
 }
 
@@ -160,12 +162,12 @@ pub struct Env(Rc<RefCell<Scope>>);
 impl Env {
     /// A new, empty top-level scope.
     pub fn new() -> Self {
-        Env(Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None })))
+        Env(Rc::new(RefCell::new(Scope { vars: HashMap::new(), consts: HashSet::new(), parent: None })))
     }
 
     /// A new, empty scope whose parent is `self`.
     pub fn child(&self) -> Self {
-        Env(Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: Some(self.clone()) })))
+        Env(Rc::new(RefCell::new(Scope { vars: HashMap::new(), consts: HashSet::new(), parent: Some(self.clone()) })))
     }
 
     /// Declares `name` in this scope. An outer binding of the same name is
@@ -177,6 +179,33 @@ impl Env {
             Some(slot) => *slot.borrow_mut() = value,
             None => {
                 self.0.borrow_mut().vars.insert(name, new_slot(value));
+            }
+        }
+    }
+
+    /// Declares `name` as a constant in this scope, with a fresh cell.
+    pub fn insert_const(&self, name: Var, value: Value) {
+        let mut scope = self.0.borrow_mut();
+        scope.vars.insert(name.clone(), new_slot(value));
+        scope.consts.insert(name);
+    }
+
+    /// Whether `name` resolves to a binding declared with `const`. Only the
+    /// nearest scope declaring `name` counts, so a parameter or a `let` in an
+    /// inner scope shadows an outer constant.
+    pub fn is_const(&self, name: &str) -> bool {
+        let mut scope = self.clone();
+        loop {
+            let parent = {
+                let inner = scope.0.borrow();
+                if inner.vars.contains_key(name) {
+                    return inner.consts.contains(name);
+                }
+                inner.parent.clone()
+            };
+            match parent {
+                Some(parent) => scope = parent,
+                None => return false,
             }
         }
     }
