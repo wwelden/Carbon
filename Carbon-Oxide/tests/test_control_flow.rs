@@ -623,3 +623,19 @@ fn non_integer_index_is_an_error() {
         assert!(stderr.to_lowercase().contains("index"), "stderr: {}", stderr);
     }
 }
+
+#[test]
+fn update_before_shadowing_declaration_persists() {
+    assert_output(
+        r#"
+let count = 1;
+if true {
+    count += 1;
+    let count = 100;
+    print(count);
+}
+print(count);
+"#,
+        "100\n2\n",
+    );
+}

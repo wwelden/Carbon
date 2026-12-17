@@ -318,16 +318,10 @@ impl Evaluator {
     /// afterwards they get back their previous binding. Updates to outer
     /// variables (`x += 1`, `x++`) persist.
     fn exec_block(&mut self, context: &mut Context, statements: &[Statement]) -> Result<Value> {
-        let shadowed: Vec<(String, Option<Value>)> = statements
-            .iter()
-            .flat_map(Self::declared_names)
-            .map(|name| {
-                let previous = context.env.get(&name).cloned();
-                (name, previous)
-            })
-            .collect();
-
-        let result = self.exec_block_statements(context, statements);
+        // Outer bindings of names this block declares, recorded just before
+        // each declaration runs so earlier updates to the outer variable count.
+        let mut shadowed: Vec<(String, Option<Value>)> = Vec::new();
+        let result = self.exec_block_statements(context, statements, &mut shadowed);
 
         for (name, previous) in shadowed.into_iter().rev() {
             match previous {
@@ -338,9 +332,20 @@ impl Evaluator {
         result
     }
 
-    fn exec_block_statements(&mut self, context: &mut Context, statements: &[Statement]) -> Result<Value> {
+    fn exec_block_statements(
+        &mut self,
+        context: &mut Context,
+        statements: &[Statement],
+        shadowed: &mut Vec<(String, Option<Value>)>,
+    ) -> Result<Value> {
         let mut last_value = Value::Null;
         for (i, stmt) in statements.iter().enumerate() {
+            for name in Self::declared_names(stmt) {
+                if !shadowed.iter().any(|(seen, _)| seen == &name) {
+                    let previous = context.env.get(&name).cloned();
+                    shadowed.push((name, previous));
+                }
+            }
             let value = self.eval_statement(context, stmt.clone())?.unwrap_or(Value::Null);
             if i + 1 == statements.len() && matches!(stmt, Statement::ExprStmt(_)) {
                 last_value = value;
