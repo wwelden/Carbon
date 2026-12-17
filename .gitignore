@@ -29,7 +29,6 @@ target/
 .DS_Store
 
 # REPL history
-*_history
 .carbon_history
 
 # Built Haskell binaries (Carbon/)

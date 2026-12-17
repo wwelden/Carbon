@@ -2,8 +2,8 @@
 
 .PHONY: all clean build test install
 
-# Default target
-all: build
+# Default target: build and copy the binary to bin/carbon (what the README runs)
+all: install
 
 # Build the Carbon interpreter
 build:
