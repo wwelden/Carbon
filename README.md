@@ -26,199 +26,138 @@ cargo build
 cargo run
 ```
 
-Both implementations support the same Carbon language syntax with enhanced features:
+The two implementations share most of the language but not every detail. The samples
+below use the **Carbon-Oxide** syntax and were run against the Rust interpreter. The
+Haskell parser writes return types with an arrow (`fn add(int a, int b) => int { ... }`).
+
 ```carbon
-// Enhanced for loops (Go-style - no parentheses!)
-> let numbers = [1, 2, 3];
-> for num in numbers { print(num * 2); }
-2
-4
-6
+// Go-style for loops (no parentheses)
+let numbers = [1, 2, 3];
+for num in numbers { print(num * 2); }      // 2, 4, 6
 
-// While-style loops using 'for'
-> let i = 0;
-> for i < 3 { print(i); i = i + 1; }
-0
-1
-2
+let i = 0;
+for i < 3 { print(i); i = i + 1; }          // 0, 1, 2
 
-// Function declarations with return types
-> fn add(a: int, b: int) -> int { return a + b; }
-> add(5, 3);
-8
+// Function declarations: type before each parameter name, return type after the list
+fn add(int a, int b) int { return a + b; }
+print(add(5, 3));                           // 8
 
-// Advanced pattern matching with guards and ranges
-> match 25 {
+// Pattern matching with guards and ranges
+let r = match 25 {
     x if x > 50 => "large",
     18..30 => "young adult",
     _ => "other"
-  };
-"young adult"
+};
+print(r);                                   // young adult
 ```
 
 ## Language Features
 
-Carbon combines the best features from multiple programming languages with modern enhancements:
+Carbon borrows from several languages:
 
-### ✅ Core Features
+- **JavaScript**: `let`/`const` declarations, arrow functions (`x => x + 1`, `(a, b) => a + b`)
+- **Go**: `for` loops without parentheses (`for x in xs { }`, `for cond { }`), multiple return values, explicit error values
+- **Rust**: `match` with guards and ranges
+- **Haskell**: destructuring patterns, curried higher-order functions
+- **C/Java**: familiar operators, including bitwise operators
 
-- **Multi-language Syntax Inspiration**:
-  - **JavaScript**: `let`/`const` declarations, arrow functions (`x => x + 1`)
-  - **Go**: For loops without parentheses, clean syntax (`for condition { }`)
-  - **Rust**: Pattern matching syntax with guards and ranges
-  - **Haskell**: Functional programming patterns, advanced pattern matching
-  - **C/Java**: Familiar operators and expressions
-
-- **Enhanced Data Types**:
-  - Primitives: integers, floats, booleans, strings, null
-  - Collections: arrays with pattern matching support
-  - Tuples: multi-value expressions `(x, y, z)`
-  - Custom classes with methods and fields
-
-- **Advanced Control Flow**:
-  - Go-style for loops: `for item in collection { }` and `for condition { }`
-  - If expressions without parentheses: `if x > 0 { "positive" } else { "negative" }`
-  - Pattern matching with guards: `match x { n if n > 10 => "big", _ => "small" }`
-
-- **Function System**:
-  - Arrow functions: `let f = x => x * 2`
-  - Function declarations with type annotations: `fn add(a: int, b: int) -> int`
-  - Curried functions and higher-order functions
-
-- **Object-Oriented Programming**:
-  - Class declarations with fields and methods
-  - Constructor syntax with `new ClassName()`
-  - Method calls and field access
-
-- **Advanced Pattern Matching**:
-  - Literal patterns: `42`, `"hello"`, `true`
-  - Variable binding: `x`, `name`
-  - Array destructuring: `[first, second, ...rest]`
-  - Tuple patterns: `(x, y)`
-  - Guard patterns: `x if x > 10`
-  - Range patterns: `1..10`, `'a'..'z'`
-  - Wildcard: `_`
-
-- **Error Handling**: Go-style explicit error handling with `err()` and `isErr()`
-
-### Example Code
+### Example Code (Carbon-Oxide)
 
 ```carbon
-// Variables and type annotations
+// Variables
 let x = 42;
-const message = "Hello Carbon";
-int y = 100;
+const limit = 10;          // reassigning limit is a runtime error
+int y = 100;               // typed declaration, checked at runtime
+string greeting = "Hello Carbon";
 
-// Enhanced for loops (corrected syntax)
-let numbers = [1, 2, 3, 4, 5];
+// Loops
+let numbers = [1, 2, 3];
 for num in numbers {
     print(num * num);
 }
-
-// While-style loops using for
 let counter = 0;
-for counter < 10 {
+for counter < 3 {
     print(counter);
     counter = counter + 1;
 }
 
-// Function declarations with return types
-fn factorial(n: int) -> int {
-    if n <= 1 {
-        return 1;
-    } else {
-        return n * factorial(n - 1);
-    }
+// Functions: fn name(type param, ...) returnType { ... }
+fn add(int a, int b) int {
+    return a + b;
 }
+print(add(5, 3));          // 8
+// add("5", 3) fails: Type error: parameter 'a' expects int but got string
 
-// Advanced pattern matching
-fn describe_number(x: int) -> string {
-    match x {
+// Multiple return values: (type1, type2)
+fn divmod(int a, int b) (int, int) {
+    return a / b, a % b;
+}
+q, r := divmod(17, 5);     // q = 3, r = 2
+
+// Pattern matching
+fn describe(int n) string {
+    return match n {
         0 => "zero",
-        n if n < 0 => "negative",
-        1..10 => "single digit",
-        11..100 => "double digit",
-        _ => "large number"
-    }
+        k if k < 0 => "negative",
+        1..9 => "single digit",
+        _ => "large"
+    };
 }
+print(describe(7));        // single digit
 
-// Class definitions
-class Point {
-    x;
-    y;
-
-    distance() {
-        return Math.sqrt(this.x * this.x + this.y * this.y);
-    }
+// Go-style errors: err(...) may be returned from any typed function
+fn safe_divide(int a, int b) int {
+    return b == 0 ? err("division by zero") : a / b;
 }
+print(isErr(safe_divide(10, 0)));   // true
 
-let p = new Point(3, 4);
-print(p.distance()); // 5
-
-// Tuple destructuring
-let coordinates = (10, 20);
-match coordinates {
-    (x, y) => print("Point at:", x, y)
-}
-
-// Error handling
-fn safe_divide(a: int, b: int) -> int {
-    if b == 0 {
-        return err("Division by zero");
-    }
-    return a / b;
-}
-
-let result = safe_divide(10, 2);
-if isErr(result) {
-    print("Error occurred!");
-} else {
-    print("Result:", result);
-}
+// Lambdas and higher-order functions
+let double = n => n * 2;
+print(map(double)(numbers));        // [2, 4, 6]
+let mul = (a, b) => a * b;
+print(mul(3, 4));                   // 12
 ```
 
 ## Implementation Status
 
-### Carbon - Status: ✅ Mostly Working
-Located in `Carbon/`
+### Carbon (Haskell) - Status: ⚠️ Partially working
+Located in `Carbon/`. See `Carbon/README.md`; this README does not track it in detail.
 
-**Working Features:**
-- ✅ For-in loops: `for item in collection { }`
-- ✅ Function declarations with return types
-- ✅ Advanced pattern matching (literals, variables, arrays, wildcards)
-- ✅ Class support with methods and fields
-- ✅ Enhanced error handling
-
-**In Progress:**
+- For-in loops, function declarations with return types, pattern matching, classes
 - ⚠️ While-style for loops: `for condition { }` (parser conflicts being resolved)
 
-### Oxide (Rust) - Status: ✅ Fully Working
-Located in `Carbon-Oxide/`
+### Carbon-Oxide (Rust) - Status: ⚠️ Experimental
+Located in `Carbon-Oxide/`. The core language works; several features are broken or
+incomplete. See [Carbon-Oxide/README.md](Carbon-Oxide/README.md#known-issues) for the full list.
 
-**Working Features:**
-- ✅ Both for-in and while-style for loops
-- ✅ Function declarations with return types
-- ✅ Advanced pattern matching including:
-  - Guard patterns: `x if condition`
-  - Range patterns: `1..10`
-  - Tuple patterns: `(a, b)`
-- ✅ Class support with inheritance
-- ✅ Enhanced error handling
-- ✅ Comprehensive test suite
+**Working:**
+- ✅ For-in and while-style `for` loops
+- ✅ Function declarations with typed parameters and return types (checked at runtime)
+- ✅ `const` bindings (reassignment, `+=`, `++` and `--` are runtime errors)
+- ✅ Pattern matching: literals, variables, arrays, tuples, guards, ranges
+- ✅ Lambdas, currying and higher-order builtins (`map`, `filter`, `fold`, ...)
+- ✅ Go-style errors with `err()` / `isErr()`, multiple return values
+
+**Known broken (as of this writing):**
+- ❌ Recursive named functions (`factorial` can't see itself)
+- ❌ `if` blocks as statements (`if c { return 1; }`) and the `while` keyword; use `for cond { }` and `if ... else` expressions
+- ❌ Class objects: fields stay `null`, setters don't persist, inheritance is incomplete
+- ❌ Collection methods that mutate (`push`, `add`, `put`) don't update the variable; `Stack.push` and `Map.get` hit the ArrayList methods
+- ❌ 9 of the 10 programs in `Carbon-Oxide/examples/` stop with a lexer or parser error
+
+**Tests:** `cargo test` runs the unit tests and end-to-end tests in `Carbon-Oxide/tests/`.
+Coverage is partial, and 2 class-related tests in `test_automatic_methods.rs` currently fail.
 
 ## Implementation Comparison
 
-| Feature | Carbon | Carbon-Oxide |
+| Feature | Carbon (Haskell) | Carbon-Oxide (Rust) |
 |---------|--------|-------|
 | **For-in loops** | ✅ Working | ✅ Working |
 | **While-style for loops** | ⚠️ In progress | ✅ Working |
-| **Function return types** | ✅ Working | ✅ Working |
-| **Advanced patterns** | ✅ Working | ✅ Working |
-| **Class support** | ✅ Working | ✅ Working |
-| **Performance** | Good (lazy evaluation) | Excellent (zero-cost abstractions) |
-| **Memory Safety** | Garbage collected | Memory safe without GC |
-| **Build Speed** | Slower (GHC compilation) | Faster (incremental compilation) |
-| **Error Messages** | Basic | Colored and detailed |
+| **Function return types** | ✅ Parsed (`=> type`) | ✅ Checked at runtime |
+| **Pattern matching** | ✅ Working | ✅ Working |
+| **Classes** | ✅ Working | ❌ Broken (see above) |
+| **Memory model** | Garbage collected | Rust ownership; values are copied, no shared references |
 
 ### Carbon - Original Implementation
 
@@ -249,42 +188,32 @@ bin/carbon examples/for_loops.cb  # Test enhanced loops
 - `lexer.rs` - Hand-written lexer with enhanced token support
 - `parser.rs` - Recursive descent parser with lookahead for loop disambiguation
 - `evaluator.rs` - Environment-based evaluator with advanced pattern matching
-- `error.rs` - Comprehensive error handling with colored output
+- `error.rs` - Error types with colored output
 - `value.rs` - Enhanced value type system
 - `ast.rs` - Extended AST with new language constructs
 
 **Recent Enhancements:**
-- Intelligent for loop parsing with `peek_for_in()` function
-- Complete pattern matching system with guards and ranges
-- Function signature parsing with return types
-- Enhanced class system with method calls
-- Comprehensive example suite
+- For loop parsing with `peek_for_in()` lookahead
+- Pattern matching with guards and ranges
+- Runtime checks for typed parameters, declarations and return types
+- `const` enforcement and real argument lists for calls
 
 **Building:**
 ```bash
 cd Carbon-Oxide
 cargo build --release  # Optimized build
 cargo run           # Run REPL
-cargo run examples/for_loops.cb      # Test both loop types
-cargo run examples/advanced_patterns.cb  # Test pattern matching
-cargo test          # Run comprehensive test suite
+cargo run examples/01_basics.cb      # Run a Carbon file
+cargo test          # Run the test suite
 ```
 
 ## Example Files
 
-Both implementations include enhanced example files:
-
-### Core Examples
-- `demo.cb` - Basic language features
-- `pattern_matching.cb` - Pattern matching showcase
-- `error_handling.cb` - Go-style error handling
-- `if_expressions.cb` - Control flow examples
-
-### New Enhanced Examples
-- `for_loops.cb` - Both for-in and while-style loops
-- `advanced_patterns.cb` - Guards, ranges, and tuple patterns
-- `enhanced_classes.cb` - Object-oriented programming
-- `function_types.cb` - Function declarations with type annotations
+- `Carbon/examples/` (Haskell): `demo.cb`, `pattern_matching.cb`, `error_handling.cb`,
+  `if_expressions.cb`, `for_loops.cb`, `test_oop.cb` and others.
+- `Carbon-Oxide/examples/` (Rust): `01_basics.cb` through `10_comprehensive_demo.cb`.
+  Only `01_basics.cb` currently runs to completion; the others use syntax the Rust
+  parser doesn't accept yet (see Carbon-Oxide's known issues).
 
 ## Usage
 
@@ -304,19 +233,19 @@ cd Carbon-Oxide && cargo run
 
 ```bash
 # Haskell version
-cd Carbon && bin/carbon examples/enhanced_classes.cb
+cd Carbon && bin/carbon examples/demo.cb
 
 # Rust version
-cd Carbon-Oxide && cargo run examples/advanced_patterns.cb
+cd Carbon-Oxide && cargo run examples/01_basics.cb
 ```
 
 ## Development Status
 
 ### ✅ Recently Implemented
 - **Enhanced For Loops**: Go-style syntax without parentheses
-- **Function Return Types**: Full type annotation support
+- **Function Return Types**: Type annotations on parameters and returns (checked at runtime in Carbon-Oxide)
 - **Advanced Pattern Matching**: Guards, ranges, tuples
-- **Class System**: Object-oriented programming features
+- **Class System**: Object-oriented programming features (Haskell; broken in Carbon-Oxide)
 - **Enhanced Error Handling**: Better error messages and handling
 
 ### 🚧 In Development
@@ -338,6 +267,6 @@ Carbon aims to be:
 - **Familiar**: Syntax elements from popular languages, enhanced with modern features
 - **Safe**: Memory safety and explicit error handling
 - **Expressive**: Powerful pattern matching and functional features
-- **Practical**: Real-world applicability with excellent performance
+- **Practical**: Real-world applicability
 - **Modern**: Contemporary language design principles with advanced type systems
 - **Clean**: Go-style syntax without unnecessary parentheses or ceremony

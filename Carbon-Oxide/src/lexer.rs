@@ -128,24 +128,39 @@ pub enum Token {
 }
 
 pub struct Lexer {
-    input: String,
+    /// Source as characters, so non-ASCII text is indexed safely.
+    input: Vec<char>,
     position: usize,
     line: usize,
     column: usize,
+    /// Start (line, column) of each token from the last `tokenize`, Eof included.
+    positions: Vec<(usize, usize)>,
 }
 
 impl Lexer {
     pub fn new(input: &str) -> Self {
         Self {
-            input: input.to_string(),
+            input: input.chars().collect(),
             position: 0,
             line: 1,
             column: 1,
+            positions: Vec::new(),
         }
+    }
+
+    /// Start (line, column) of each token returned by the last `tokenize` call,
+    /// for `Parser::with_positions`.
+    pub fn positions(&self) -> &[(usize, usize)] {
+        &self.positions
+    }
+
+    fn text(&self, start: usize, end: usize) -> String {
+        self.input[start..end].iter().collect()
     }
 
     pub fn tokenize(&mut self) -> Result<Vec<Token>> {
         let mut tokens = Vec::new();
+        self.positions.clear();
 
         while !self.is_at_end() {
             self.skip_whitespace();
@@ -160,21 +175,25 @@ impl Lexer {
                 continue;
             }
 
-            let _start_line = self.line;
-            let _start_column = self.column;
+            let start = (self.line, self.column);
 
             match self.scan_token() {
-                Ok(Some(token)) => tokens.push(token),
+                Ok(Some(token)) => {
+                    tokens.push(token);
+                    self.positions.push(start);
+                }
                 Ok(None) => continue, // Whitespace or comment
                 Err(msg) => return Err(msg),
             }
         }
 
         tokens.push(Token::Eof);
+        self.positions.push((self.line, self.column));
         Ok(tokens)
     }
 
     fn scan_token(&mut self) -> Result<Option<Token>> {
+        let (start_line, start_column) = (self.line, self.column);
         let c = self.advance();
 
         match c {
@@ -203,6 +222,7 @@ impl Lexer {
                     Ok(Some(Token::BitOr))
                 }
             }
+            '_' if self.is_alphanumeric(self.peek()) => self.scan_identifier(),
             '_' => Ok(Some(Token::Wildcard)),
 
             // Operators that can be compound
@@ -291,27 +311,22 @@ impl Lexer {
             '^' => Ok(Some(Token::BitXor)),
             '~' => Ok(Some(Token::BitNot)),
             // String literals
-            '"' => self.scan_string(),
+            '"' => self.scan_string(start_line, start_column),
 
             // Numbers
-            '0'..='9' => self.scan_number(),
+            '0'..='9' => self.scan_number(start_line, start_column),
 
             // Identifiers and keywords
             'a'..='z' | 'A'..='Z' => self.scan_identifier(),
 
-            _ => Err(CarbonError::lexer_error(&format!("Unexpected character '{}'", c), self.line, self.column)),
+            _ => Err(CarbonError::lexer_error(&format!("Unexpected character '{}'", c), start_line, start_column)),
         }
     }
 
-    fn scan_string(&mut self) -> Result<Option<Token>> {
+    fn scan_string(&mut self, start_line: usize, start_column: usize) -> Result<Option<Token>> {
         let mut value = String::new();
 
         while !self.is_at_end() && self.peek() != '"' {
-            if self.peek() == '\n' {
-                self.line += 1;
-                self.column = 1;
-            }
-
             let c = self.advance();
             if c == '\\' && !self.is_at_end() {
                 // Handle escape sequences
@@ -332,7 +347,7 @@ impl Lexer {
         }
 
         if self.is_at_end() {
-            return Err(CarbonError::lexer_error("Unterminated string", self.line, self.column));
+            return Err(CarbonError::lexer_error("Unterminated string", start_line, start_column));
         }
 
         // Consume closing "
@@ -341,7 +356,7 @@ impl Lexer {
         Ok(Some(Token::String(value)))
     }
 
-    fn scan_number(&mut self) -> Result<Option<Token>> {
+    fn scan_number(&mut self, start_line: usize, start_column: usize) -> Result<Option<Token>> {
         let start = self.position - 1;
 
         // Consume digits
@@ -351,7 +366,7 @@ impl Lexer {
 
         // Look for decimal point. A number right after a '.' is a tuple
         // position (`t.0.1`), so it takes no fractional part.
-        let follows_dot = start > 0 && self.input.as_bytes()[start - 1] == b'.';
+        let follows_dot = start > 0 && self.input[start - 1] == '.';
         let mut is_float = false;
         if !follows_dot && self.peek() == '.' && self.is_digit(self.peek_next()) {
             is_float = true;
@@ -362,17 +377,17 @@ impl Lexer {
             }
         }
 
-        let text = &self.input[start..self.position];
+        let text = self.text(start, self.position);
 
         if is_float {
             match text.parse::<f64>() {
                 Ok(value) => Ok(Some(Token::Real(value))),
-                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), self.line, self.column)),
+                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), start_line, start_column)),
             }
         } else {
             match text.parse::<i64>() {
                 Ok(value) => Ok(Some(Token::Int(value))),
-                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), self.line, self.column)),
+                Err(_) => Err(CarbonError::lexer_error(&format!("Invalid number: {}", text), start_line, start_column)),
             }
         }
     }
@@ -385,7 +400,7 @@ impl Lexer {
         }
 
         // Handle Math.sqrt specially
-        if &self.input[start..self.position] == "Math" && self.peek() == '.' {
+        if self.text(start, self.position) == "Math" && self.peek() == '.' {
             let math_start = self.position;
             self.advance(); // consume '.'
 
@@ -393,18 +408,19 @@ impl Lexer {
                 self.advance();
             }
 
-            let method = &self.input[math_start + 1..self.position];
+            let method = self.text(math_start + 1, self.position);
             if method == "sqrt" {
                 return Ok(Some(Token::MathSqrt));
             } else {
                 // Reset position if not sqrt
+                self.column -= self.position - math_start;
                 self.position = math_start;
             }
         }
 
-        let text = &self.input[start..self.position];
+        let text = self.text(start, self.position);
 
-        let token = match text {
+        let token = match text.as_str() {
             // Keywords
             "let" => Token::Let,
             "const" => Token::Const,
@@ -460,9 +476,9 @@ impl Lexer {
             _ => {
                 // Check if it's a class name (starts with capital)
                 if text.chars().next().unwrap().is_uppercase() {
-                    Token::ClassName(text.to_string())
+                    Token::ClassName(text)
                 } else {
-                    Token::Identifier(text.to_string())
+                    Token::Identifier(text)
                 }
             }
         };
@@ -477,8 +493,6 @@ impl Lexer {
                     self.advance();
                 }
                 '\n' => {
-                    self.line += 1;
-                    self.column = 1;
                     self.advance();
                 }
                 _ => break,
@@ -502,34 +516,34 @@ impl Lexer {
     }
 
     fn match_string(&self, expected: &str) -> bool {
-        if self.position + expected.len() > self.input.len() {
-            return false;
+        let mut i = self.position;
+        for c in expected.chars() {
+            if self.input.get(i) != Some(&c) {
+                return false;
+            }
+            i += 1;
         }
-
-        &self.input[self.position..self.position + expected.len()] == expected
+        true
     }
 
     fn advance(&mut self) -> char {
         let c = self.peek();
         self.position += 1;
-        self.column += 1;
+        if c == '\n' {
+            self.line += 1;
+            self.column = 1;
+        } else {
+            self.column += 1;
+        }
         c
     }
 
     fn peek(&self) -> char {
-        if self.is_at_end() {
-            '\0'
-        } else {
-            self.input.chars().nth(self.position).unwrap_or('\0')
-        }
+        self.input.get(self.position).copied().unwrap_or('\0')
     }
 
     fn peek_next(&self) -> char {
-        if self.position + 1 >= self.input.len() {
-            '\0'
-        } else {
-            self.input.chars().nth(self.position + 1).unwrap_or('\0')
-        }
+        self.input.get(self.position + 1).copied().unwrap_or('\0')
     }
 
     fn is_at_end(&self) -> bool {
