@@ -485,3 +485,37 @@ fn different_pointers_print_differently() {
     );
     assert_eq!(out, vec!["false", "true"]);
 }
+
+// ---------- PR review (Codex) ----------
+
+#[test]
+fn inherited_methods_keep_their_declaring_scope() {
+    let out = run_ok(
+        "let factor = 2;
+         class Base { v  scale(x) { return x * factor } }
+         fn make() {
+             let factor = 10;
+             class Derived extends Base { w }
+             return new Derived();
+         }
+         let d = make();
+         print(d.scale(3));",
+    );
+    assert_eq!(out, vec!["6"]);
+}
+
+#[test]
+fn object_receiver_is_captured_before_arguments() {
+    // `add` is also a data-structure method name; it must behave like any
+    // other method call and run on the object the receiver named first.
+    let out = run_ok(
+        "class Box { v  add(x) { return this.v }  read(x) { return this.v } }
+         let a = new Box(); let b = new Box();
+         let r1 = a.setV(1); let r2 = b.setV(2);
+         let c = a;
+         print(c.read(c = b));
+         c = a;
+         print(c.add(c = b));",
+    );
+    assert_eq!(out, vec!["1", "1"]);
+}

@@ -39,8 +39,8 @@ pub enum Value {
         class_name: ClassName,
         fields: ObjectFields,
         methods: Rc<HashMap<MethodName, (Var, Expr)>>,
-        /// The scope the class was declared in; methods run in a child of it.
-        scope: Env,
+        /// Each method's declaring scope; the method runs in a child of it.
+        method_scopes: Rc<HashMap<MethodName, Env>>,
     },
     Print(String),
     Error(String),
@@ -272,8 +272,9 @@ impl fmt::Debug for Env {
 pub struct ClassDef {
     pub fields: Vec<FieldName>,
     pub methods: Vec<(MethodName, Var, Expr)>,
-    /// The scope the class was declared in (methods are lexically scoped).
-    pub env: Env,
+    /// The scope each method was declared in (methods are lexically scoped;
+    /// an inherited method keeps its parent class's scope).
+    pub method_scopes: HashMap<MethodName, Env>,
 }
 
 impl Value {

@@ -149,12 +149,14 @@ impl Evaluator {
             Statement::ClassStmt(class_name, parent_class, members) => {
                 let mut fields = Vec::new();
                 let mut methods = Vec::new();
+                let mut method_scopes = HashMap::new();
 
                 // Inherit from parent class if specified
                 if let Some(parent_name) = &parent_class {
                     if let Some(parent_def) = context.classes.get(parent_name) {
                         fields.extend(parent_def.fields.clone());
                         methods.extend(parent_def.methods.clone());
+                        method_scopes.extend(parent_def.method_scopes.clone());
                     } else {
                         return Err(CarbonError::runtime_error(&format!("Parent class '{}' not found", parent_name)));
                     }
@@ -166,6 +168,7 @@ impl Evaluator {
                             fields.push(field_name);
                         }
                         ClassMember::MethodDecl(method_name, param, expr) => {
+                            method_scopes.insert(method_name.clone(), context.env.clone());
                             // Override parent methods if they exist
                             if let Some(pos) = methods.iter().position(|(name, _, _)| name == &method_name) {
                                 methods[pos] = (method_name, param, expr);
@@ -179,7 +182,13 @@ impl Evaluator {
                 // Generate automatic getters, setters, and init method
                 self.generate_automatic_methods(&fields, &mut methods);
 
-                let class_def = ClassDef { fields, methods, env: context.env.clone() };
+                // Generated methods only use `this` and their parameter; give any
+                // method without a scope yet this class's declaring scope
+                for (method_name, _, _) in &methods {
+                    method_scopes.entry(method_name.clone()).or_insert_with(|| context.env.clone());
+                }
+
+                let class_def = ClassDef { fields, methods, method_scopes };
                 context.classes.insert(class_name, class_def);
                 Ok(Some(Value::Null))
             }
@@ -633,14 +642,18 @@ impl Evaluator {
                     None
                 };
                 let mut obj = match &place {
-                    Some(_) => Value::Null, // read below, after the arguments
+                    Some(slot) => slot.borrow().clone(),
                     None => self.eval_expr(context, *obj_expr)?,
                 };
                 let evaluated_args = self.eval_expr_collection(context, args)?;
-                // Read the receiver only now, so changes the arguments made to it
-                // (`l.push(l.pop())`) are not overwritten by a stale copy
+                // A data structure is a value: re-read it now, so changes the
+                // arguments made to it (`l.push(l.pop())`) are not overwritten by a
+                // stale copy. An object is a reference, captured before the
+                // arguments like any method call's receiver (`a.add(a = b)`).
                 if let Some(slot) = &place {
-                    obj = slot.borrow().clone();
+                    if !matches!(obj, Value::Object { .. }) {
+                        obj = slot.borrow().clone();
+                    }
                 }
 
                 // A class's own method may share a name with a built-in one (e.g. `add`)
@@ -776,7 +789,7 @@ impl Evaluator {
                     class_name,
                     fields: ObjectFields::new(class_def.fields.iter().cloned()),
                     methods: Rc::new(method_map),
-                    scope: class_def.env.clone(),
+                    method_scopes: Rc::new(class_def.method_scopes.clone()),
                 })
             }
             Expr::FieldAccessExpr(object_expr, field_name) => {
@@ -837,13 +850,16 @@ impl Evaluator {
     /// so `result = result + v` and `this.result = v` both update the object.
     fn call_method(&mut self, context: &mut Context, object: Value, method_name: &str, arg: Value) -> Result<Value> {
         let (param, body, fields_scope) = match &object {
-            Value::Object { fields, methods, scope, .. } => {
+            Value::Object { fields, methods, method_scopes, .. } => {
                 let (param, body) = methods.get(method_name).cloned().ok_or_else(|| {
                     CarbonError::runtime_error(&format!("Method '{}' not found", method_name))
                 })?;
-                // Parent on the class's declaring scope, not the caller's: a method
+                // Parent on the method's declaring scope, not the caller's: a method
                 // must not see (or overwrite) the locals or fields of whoever called it
-                let fields_scope = scope.child();
+                let declaring_scope = method_scopes.get(method_name).ok_or_else(|| {
+                    CarbonError::runtime_error(&format!("Method '{}' has no scope", method_name))
+                })?;
+                let fields_scope = declaring_scope.child();
                 for (name, slot) in fields.iter() {
                     fields_scope.bind_slot(name.clone(), slot.clone());
                 }
