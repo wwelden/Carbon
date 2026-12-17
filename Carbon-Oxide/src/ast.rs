@@ -108,8 +108,8 @@ pub enum Expr {
     PtrIncrementExpr(Box<Expr>),                 // Pointer increment (ptr++)
     PtrDecrementExpr(Box<Expr>),                 // Pointer decrement (ptr--)
     MultipleReturnExpr(Vec<Expr>),               // Multiple return values: return a, b, c
-    BlockExpr(Vec<Statement>),
-    IndexExpr(Box<Expr>, Box<Expr>),             // Postfix indexing: a[i]                   // `{ stmts }`: value is the last expression statement, else null
+    BlockExpr(Vec<Statement>),                   // `{ stmts }`: value is the last expression statement, else null
+    IndexExpr(Box<Expr>, Box<Expr>),             // Postfix indexing: a[i]
 }
 
 #[derive(Debug, Clone, PartialEq)]

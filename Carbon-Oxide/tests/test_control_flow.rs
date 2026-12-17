@@ -601,3 +601,25 @@ print(x);
         "10\n",
     );
 }
+
+#[test]
+fn chained_tuple_access() {
+    assert_output(
+        r#"
+let t = ((1, 2), (3, 4));
+print(t.0.1);
+print(t.1.0);
+print(1.5 + 2.25);
+"#,
+        "2\n3\n3.75\n",
+    );
+}
+
+#[test]
+fn non_integer_index_is_an_error() {
+    for program in ["let a = [1, 2, 3];\nprint(a[1.9]);\n", "let a = [1, 2, 3];\nprint(a[true]);\n"] {
+        let (ok, stdout, stderr) = run(program);
+        assert!(!ok, "expected an error for {:?}, got stdout {:?}", program, stdout);
+        assert!(stderr.to_lowercase().contains("index"), "stderr: {}", stderr);
+    }
+}

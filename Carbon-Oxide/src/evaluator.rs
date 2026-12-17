@@ -374,7 +374,14 @@ impl Evaluator {
     /// `collection[index]` for arrays, array lists, tuples, strings and maps.
     fn eval_index(&self, collection: Value, index: Value) -> Result<Value> {
         fn position(index: &Value, length: usize) -> Result<usize> {
-            let i = index.to_int()?;
+            let i = match index {
+                Value::Int(i) => *i,
+                other => {
+                    return Err(CarbonError::type_error(&format!(
+                        "Index must be an int, got {}", other.type_name()
+                    )))
+                }
+            };
             if i < 0 || i as usize >= length {
                 return Err(CarbonError::runtime_error(&format!(
                     "Index {} out of bounds for length {}", i, length
